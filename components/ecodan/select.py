@@ -1,7 +1,7 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
 from esphome.components import select
-from . import ECODAN, CONF_ECODAN_ID, ecodan_ns
+from . import ECODAN, CONF_ECODAN_ID, entity_entry, ecodan_ns
 
 AUTO_LOAD = ["ecodan"]
 
@@ -67,7 +67,7 @@ async def to_code(config):
             cg.add(getattr(heatpump, f"set_{setter_key}")(var))
             # Dispatch legacy mode_select writes to the same field used for reads.
             cg.add(var.set_key(setter_key))
-            selects.append(f"F({setter_key})")
+            selects.append(entity_entry(setter_key, conf))
 
     cg.add_define(
         "ECODAN_SELECT_LIST(F, sep)", cg.RawExpression(" sep ".join(selects))

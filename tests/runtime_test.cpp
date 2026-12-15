@@ -1,5 +1,6 @@
 #include "runtime.h"
 #include "parser.h"
+#include "publication.h"
 
 #include <cassert>
 #include <cmath>
@@ -452,7 +453,64 @@ void service_polling() {
   assert(l.rt.connected() && !l.rt.next_frame(l.now));
 }
 
+void measurement_publication() {
+  esphome::ecodan_::MeasurementPublication publication;
+  const uint32_t start = UINT32_MAX - 10000;
+  assert(publication.due(start, false, false, NAN, NAN));
+  assert(!publication.due(start + 1, false, true, NAN, NAN));
+  assert(publication.due(start + 2, false, true, NAN, 0));
+  assert(!publication.due(start + 300001, false, true, 0, 0));
+  assert(publication.due(start + 300002, false, true, 0, 0));
+  assert(publication.due(start + 300003, true, true, 0, 0));
+  assert(publication.due(start + 300004, false, true, 0, 0.01f));
+  assert(publication.due(start + 300005, false, true, 0.01f, NAN));
+}
+
+void clock_snapshots() {
+  Link l;
+  l.rt.add_address(1);
+  l.rt.add_address(4);
+  l.rt.set_clock_interval(3600000);
+  l.now = UINT32_MAX - 100000;
+  l.connect();
+  const auto start = l.now;
+  for (uint32_t scan = 0; scan <= 360; ++scan) {
+    l.now = start + scan * 10000;
+    l.rt.request_cycle();
+    if (scan == 0 || scan == 360) {
+      l.send(0x42, 1);
+      l.reply(1);
+    }
+    l.send(0x42, 4);
+    l.reply(4);
+    assert(!l.rt.next_frame(l.now));
+  }
+  l.rt.set_clock_interval(UINT32_MAX);
+  l.now += 7200000;
+  l.rt.request_cycle();
+  l.send(0x42, 4);
+  l.reply(4);
+  assert(!l.rt.next_frame(l.now));
+  for (int i = 0; i < 3; ++i) {
+    l.rt.request_cycle();
+    l.send(0x42, 4);
+    l.timeout();
+  }
+  assert(!l.rt.connected());
+  l.now += 2000;
+  l.connect();
+  l.send(0x42, 1);
+  l.timeout();
+  l.send(0x42, 4);
+  l.reply(4);
+  l.rt.request_cycle();
+  l.send(0x42, 1);
+  l.reply(1);
+}
+
 int main() {
+  measurement_publication();
+  clock_snapshots();
   telemetry_values();
   telemetry_freshness();
   service_polling();

@@ -18,7 +18,7 @@ from esphome.const import (
     UNIT_KILOWATT_HOURS,
     UNIT_REVOLUTIONS_PER_MINUTE,
 )
-from . import ECODAN, CONF_ECODAN_ID
+from . import ECODAN, CONF_ECODAN_ID, entity_entry
 
 AUTO_LOAD = ["ecodan"]
 
@@ -203,6 +203,6 @@ async def to_code(config):
             continue
         s = await sensor.new_sensor(conf)
         cg.add(getattr(heatpump, f"set_{key}")(s))
-        sensors.append(f"F({key})")
+        sensors.append(entity_entry(key, conf))
 
     cg.add_define("ECODAN_SENSOR_LIST(F, sep)", cg.RawExpression(" sep ".join(sensors)))

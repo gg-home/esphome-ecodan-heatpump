@@ -39,6 +39,35 @@ void EcodanSwitch::dump_config() {
 
 namespace {
 
+inline void publish_measurement(sensor::Sensor *entity, float value, bool every, uint32_t now,
+                                MeasurementPublication &publication) {
+  if (publication.due(now, every || entity->get_force_update(), entity->has_state(), entity->state, value))
+    entity->publish_state(value);
+}
+
+inline void publish_value(text_sensor::TextSensor *entity, const std::string &value, bool every) {
+  if (every || !entity->has_state() || entity->state != value)
+    entity->publish_state(value);
+}
+
+inline void publish_value(EcodanNumber *entity, float value, bool every) {
+  if (every || !entity->has_state() || !same_value(entity->state, value))
+    entity->publish_state(value);
+}
+
+inline void publish_value(EcodanSelect *entity, const std::string &value, bool every) {
+  if (!every && entity->has_state() && entity->current_option() == value)
+    return;
+  // Unconfigured zones can report a mode outside the advertised options.
+  if (auto index = entity->index_of(value))
+    entity->publish_state(*index);
+}
+
+inline void publish_value(EcodanSwitch *entity, bool raw, bool) {
+  if (!entity->has_state() || entity->state != (raw != entity->is_inverted()))
+    entity->publish_state(raw);
+}
+
 // Keep the existing wire masks and associate each write with its status field.
 template<class Mask, class Field>
 Command make_setting(uint8_t value) {
@@ -88,7 +117,7 @@ void EcodanSelect::dump_config() {
 }
 
 void EcodanSelect::control(const std::string &value) {
-#define ECODAN_WRITE_SELECT(sl) \
+#define ECODAN_WRITE_SELECT(sl, every) \
   if (key_ == #sl) { \
     auto cmd = make_setting<command_##sl, field_##sl>(parseModeStringToInt(command_##sl::varType, value)); \
     heatpump_->submit(&cmd); \
@@ -197,11 +226,11 @@ bool EcodanHeatpump::requested_cooling(uint8_t zone) const {
 void EcodanHeatpump::setup() {
 #define ECODAN_REGISTER(type, key) \
   if (type##_##key##_) runtime_.add_address(field_##key::address);
-#define ECODAN_ADD_SENSOR(key) ECODAN_REGISTER(s, key)
-#define ECODAN_ADD_TEXT_SENSOR(key) ECODAN_REGISTER(ts, key)
+#define ECODAN_ADD_SENSOR(key, every) ECODAN_REGISTER(s, key)
+#define ECODAN_ADD_TEXT_SENSOR(key, every) ECODAN_REGISTER(ts, key)
 #define ECODAN_ADD_SWITCH(key) ECODAN_REGISTER(sw, key)
-#define ECODAN_ADD_SELECT(key) ECODAN_REGISTER(sl, key)
-#define ECODAN_ADD_NUMBER(key) ECODAN_REGISTER(nb, key)
+#define ECODAN_ADD_SELECT(key, every) ECODAN_REGISTER(sl, key)
+#define ECODAN_ADD_NUMBER(key, every) ECODAN_REGISTER(nb, key)
   ECODAN_SENSOR_LIST(ECODAN_ADD_SENSOR, )
 #ifdef ECODAN_THREE_WAY_VALVE
   if (three_way_valve_binary_sensor_)
@@ -276,9 +305,9 @@ void EcodanHeatpump::loop() {
 
 void EcodanHeatpump::invalidate(uint8_t address) {
   ESP_LOGW(TAG, "Stale FTC status 0x%02x", address);
-#define ECODAN_INVALIDATE_SENSOR(key) \
+#define ECODAN_INVALIDATE_SENSOR(key, every) \
   if (s_##key##_ && field_##key::address == address) s_##key##_->publish_state(NAN);
-#define ECODAN_INVALIDATE_TEXT(key) \
+#define ECODAN_INVALIDATE_TEXT(key, every) \
   if (ts_##key##_ && field_##key::address == address) ts_##key##_->publish_state("unknown");
   ECODAN_SENSOR_LIST(ECODAN_INVALIDATE_SENSOR, )
   ECODAN_TEXT_SENSOR_LIST(ECODAN_INVALIDATE_TEXT, )
@@ -289,27 +318,28 @@ void EcodanHeatpump::invalidate(uint8_t address) {
 }
 
 void EcodanHeatpump::parsePacket(uint8_t *packet) {
-#define ECODAN_PUBLISH_ENTITY(e, type, parser) \
-  if (this->type##_##e##_ != nullptr && \
-    field_##e::address == packet[5] && \
-    0x62 == packet[1]) { \
-    auto value = parser(packet, field_##e::varType, field_##e::varIndex); \
-    ESP_LOGV(TAG, "Publishing %s %s with value", #type, #e); \
-    type##_##e##_->publish_state(value); \
+  [[maybe_unused]] const uint32_t now = millis();
+#define ECODAN_PUBLISH_SENSOR(key, every) \
+  if (s_##key##_ && field_##key::address == packet[5]) { \
+    const float value = parsePacketNumberItem(packet, field_##key::varType, field_##key::varIndex); \
+    publish_measurement(s_##key##_, value, every, now, publication_##key##_); \
   }
-#define ECODAN_PUBLISH_SENSOR(p_s) ECODAN_PUBLISH_ENTITY(p_s, s, parsePacketNumberItem)
   ECODAN_SENSOR_LIST(ECODAN_PUBLISH_SENSOR, )
 #ifdef ECODAN_THREE_WAY_VALVE
+  // ESPHome applies binary filters before suppressing duplicate states.
   if (three_way_valve_binary_sensor_ && packet[5] == field_three_way_valve::address)
     three_way_valve_binary_sensor_->publish_state(packet[field_three_way_valve::varIndex] != 0);
 #endif
-#define ECODAN_PUBLISH_TEXT_SENSOR(p_ts) ECODAN_PUBLISH_ENTITY(p_ts, ts, parsePacketTextItem)
+#define ECODAN_PUBLISH_ENTITY(key, type, parser, every) \
+  if (type##_##key##_ && field_##key::address == packet[5]) \
+    publish_value(type##_##key##_, parser(packet, field_##key::varType, field_##key::varIndex), every);
+#define ECODAN_PUBLISH_TEXT_SENSOR(key, every) ECODAN_PUBLISH_ENTITY(key, ts, parsePacketTextItem, every)
   ECODAN_TEXT_SENSOR_LIST(ECODAN_PUBLISH_TEXT_SENSOR, )
-#define ECODAN_PUBLISH_SWITCH(p_sw) ECODAN_PUBLISH_ENTITY(p_sw, sw, parsePacketBoolItem)
+#define ECODAN_PUBLISH_SWITCH(key) ECODAN_PUBLISH_ENTITY(key, sw, parsePacketBoolItem, false)
   ECODAN_SWITCH_LIST(ECODAN_PUBLISH_SWITCH, )
-#define ECODAN_PUBLISH_SELECT(p_sl) ECODAN_PUBLISH_ENTITY(p_sl, sl, parsePacketTextItem)
+#define ECODAN_PUBLISH_SELECT(key, every) ECODAN_PUBLISH_ENTITY(key, sl, parsePacketTextItem, every)
   ECODAN_SELECT_LIST(ECODAN_PUBLISH_SELECT, )
-#define ECODAN_PUBLISH_NUMBER(p_nb) ECODAN_PUBLISH_ENTITY(p_nb, nb, parsePacketNumberItem)
+#define ECODAN_PUBLISH_NUMBER(key, every) ECODAN_PUBLISH_ENTITY(key, nb, parsePacketNumberItem, every)
   ECODAN_NUMBER_LIST(ECODAN_PUBLISH_NUMBER, )
 
   // Several fields can share a frame. Publish each thermostat at most once
@@ -380,7 +410,7 @@ void EcodanHeatpump::setRemoteTemperature(float value, uint8_t zone) {
   }
   
   if (value > 0) {
-    ESP_LOGI(TAG, "Setting Zone %d remote temperature to %.1f°C", zone, value);
+    ESP_LOGV(TAG, "Setting Zone %d remote temperature to %.1f°C", zone, value);
     
     if (zone == 1) {
       encodeRemoteTemperature(sendBuffer, value);
@@ -388,7 +418,7 @@ void EcodanHeatpump::setRemoteTemperature(float value, uint8_t zone) {
       encodeRemoteTemperatureZone2(sendBuffer, value);
     }
   } else {
-    ESP_LOGI(TAG, "Switching Zone %d back to builtin temperature sensor", zone);
+    ESP_LOGV(TAG, "Switching Zone %d back to builtin temperature sensor", zone);
     
     // Special encoding to disable remote temperature control
     if (zone == 1) {
@@ -439,22 +469,22 @@ float EcodanHeatpump::get_zone2_room_temp_setpoint() {
 void EcodanHeatpump::dump_config() {
   ESP_LOGCONFIG(TAG, "ecodan:");
 
-#define ECODAN_LOG_SENSOR(s) LOG_SENSOR("  ", #s, this->s_##s##_);
+#define ECODAN_LOG_SENSOR(s, every) LOG_SENSOR("  ", #s, this->s_##s##_);
   ECODAN_SENSOR_LIST(ECODAN_LOG_SENSOR, )
 #ifdef ECODAN_THREE_WAY_VALVE
   LOG_BINARY_SENSOR("  ", "three_way_valve", three_way_valve_binary_sensor_);
 #endif
 
-#define ECODAN_LOG_TEXT_SENSOR(ts) LOG_TEXT_SENSOR("  ", #ts, this->ts_##ts##_);
+#define ECODAN_LOG_TEXT_SENSOR(ts, every) LOG_TEXT_SENSOR("  ", #ts, this->ts_##ts##_);
   ECODAN_TEXT_SENSOR_LIST(ECODAN_LOG_TEXT_SENSOR, )
 
 #define ECODAN_LOG_SWITCH(sw) this->sw_##sw##_->dump_config();
   ECODAN_SWITCH_LIST(ECODAN_LOG_SWITCH, )
 
-#define ECODAN_LOG_SELECT(sl) this->sl_##sl##_->dump_config();
+#define ECODAN_LOG_SELECT(sl, every) this->sl_##sl##_->dump_config();
   ECODAN_SELECT_LIST(ECODAN_LOG_SELECT, )
 
-#define ECODAN_LOG_NUMBER(nb) this->nb_##nb##_->dump_config();
+#define ECODAN_LOG_NUMBER(nb, every) this->nb_##nb##_->dump_config();
   ECODAN_NUMBER_LIST(ECODAN_LOG_NUMBER, )
 }
 

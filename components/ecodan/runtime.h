@@ -42,6 +42,7 @@ class Runtime {
   static constexpr size_t CAPACITY = 8;
   void add_address(uint8_t address);
   void configure_polling(uint32_t fast_ms, uint32_t slow_ms);
+  void set_clock_interval(uint32_t ms) { clock_interval_ = ms; }
   void request_cycle();
   bool enqueue(const Command *commands, size_t count = 1);
   const uint8_t *next_frame(uint32_t now);
@@ -70,7 +71,8 @@ class Runtime {
   bool accept(uint32_t now);
   void complete_command(bool success);
   void update_due(uint32_t now);
-  uint8_t select_poll();
+  bool skip_clock(const Poll &poll, uint32_t now) const;
+  uint8_t select_poll(uint32_t now);
   void record_poll(uint8_t address, bool success);
   const uint8_t *read_request(uint8_t address, Waiting kind);
   void expire_partial(uint32_t now);
@@ -105,6 +107,8 @@ class Runtime {
 
   std::vector<Poll> polls_;  // Allocated once as configured addresses are registered.
   size_t cursor_[2]{};
+  uint32_t clock_interval_{0};
+  uint32_t last_clock_{0};
   uint32_t fast_ms_{0};
   uint32_t slow_ms_{0};
   uint32_t last_fast_{0};
