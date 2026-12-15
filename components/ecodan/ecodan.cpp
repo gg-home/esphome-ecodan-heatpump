@@ -203,6 +203,10 @@ void EcodanHeatpump::setup() {
 #define ECODAN_ADD_SELECT(key) ECODAN_REGISTER(sl, key)
 #define ECODAN_ADD_NUMBER(key) ECODAN_REGISTER(nb, key)
   ECODAN_SENSOR_LIST(ECODAN_ADD_SENSOR, )
+#ifdef ECODAN_THREE_WAY_VALVE
+  if (three_way_valve_binary_sensor_)
+    runtime_.add_address(field_three_way_valve::address);
+#endif
   ECODAN_TEXT_SENSOR_LIST(ECODAN_ADD_TEXT_SENSOR, )
   ECODAN_SWITCH_LIST(ECODAN_ADD_SWITCH, )
   ECODAN_SELECT_LIST(ECODAN_ADD_SELECT, )
@@ -278,6 +282,10 @@ void EcodanHeatpump::invalidate(uint8_t address) {
   if (ts_##key##_ && field_##key::address == address) ts_##key##_->publish_state("unknown");
   ECODAN_SENSOR_LIST(ECODAN_INVALIDATE_SENSOR, )
   ECODAN_TEXT_SENSOR_LIST(ECODAN_INVALIDATE_TEXT, )
+#ifdef ECODAN_THREE_WAY_VALVE
+  if (three_way_valve_binary_sensor_ && address == field_three_way_valve::address)
+    three_way_valve_binary_sensor_->invalidate_state();
+#endif
 }
 
 void EcodanHeatpump::parsePacket(uint8_t *packet) {
@@ -291,6 +299,10 @@ void EcodanHeatpump::parsePacket(uint8_t *packet) {
   }
 #define ECODAN_PUBLISH_SENSOR(p_s) ECODAN_PUBLISH_ENTITY(p_s, s, parsePacketNumberItem)
   ECODAN_SENSOR_LIST(ECODAN_PUBLISH_SENSOR, )
+#ifdef ECODAN_THREE_WAY_VALVE
+  if (three_way_valve_binary_sensor_ && packet[5] == field_three_way_valve::address)
+    three_way_valve_binary_sensor_->publish_state(packet[field_three_way_valve::varIndex] != 0);
+#endif
 #define ECODAN_PUBLISH_TEXT_SENSOR(p_ts) ECODAN_PUBLISH_ENTITY(p_ts, ts, parsePacketTextItem)
   ECODAN_TEXT_SENSOR_LIST(ECODAN_PUBLISH_TEXT_SENSOR, )
 #define ECODAN_PUBLISH_SWITCH(p_sw) ECODAN_PUBLISH_ENTITY(p_sw, sw, parsePacketBoolItem)
@@ -429,6 +441,9 @@ void EcodanHeatpump::dump_config() {
 
 #define ECODAN_LOG_SENSOR(s) LOG_SENSOR("  ", #s, this->s_##s##_);
   ECODAN_SENSOR_LIST(ECODAN_LOG_SENSOR, )
+#ifdef ECODAN_THREE_WAY_VALVE
+  LOG_BINARY_SENSOR("  ", "three_way_valve", three_way_valve_binary_sensor_);
+#endif
 
 #define ECODAN_LOG_TEXT_SENSOR(ts) LOG_TEXT_SENSOR("  ", #ts, this->ts_##ts##_);
   ECODAN_TEXT_SENSOR_LIST(ECODAN_LOG_TEXT_SENSOR, )

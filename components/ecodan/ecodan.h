@@ -2,6 +2,9 @@
 #define INCLUDE_ECODAN_HEATPUMP_H
 
 #include "esphome/core/component.h"
+#ifdef ECODAN_THREE_WAY_VALVE
+#include "esphome/components/binary_sensor/binary_sensor.h"
+#endif
 #include "esphome/components/climate/climate.h"
 #include "esphome/components/number/number.h"
 #include "esphome/components/select/select.h"
@@ -139,6 +142,10 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
     void setCoolingZone1(bool cooling) { this->isCoolingZone1_ = cooling; }
 
     void setCoolingZone2(bool cooling) { this->isCoolingZone2_ = cooling; }
+
+#ifdef ECODAN_THREE_WAY_VALVE
+    SUB_BINARY_SENSOR(three_way_valve)
+#endif
 
     // Sensor setters
 #define ECODAN_SET_SENSOR(s) \

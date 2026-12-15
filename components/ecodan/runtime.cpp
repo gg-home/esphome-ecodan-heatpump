@@ -21,6 +21,9 @@ constexpr uint32_t TX_MS = (FRAME * 11U * 1000U + 2399U) / 2400U;
 constexpr uint32_t GAP_MS = 100;
 constexpr uint32_t PARTIAL_MS = 150;
 constexpr uint8_t MAX_ATTEMPTS = 3;
+constexpr uint32_t FAN_INTERVAL_MS = 120000;
+constexpr uint32_t FAN_RETRY_MS = 1000;
+constexpr uint8_t FAN_MAX_ATTEMPTS = 10;
 
 uint8_t checksum(const uint8_t *data) {
   uint8_t sum = 0xfc;
@@ -36,6 +39,17 @@ uint8_t critical_bit(uint8_t address) {
     case field_water_feed_temperature::address: return 4;
     case field_operating_mode::address: return 8;
     default: return 0;
+  }
+}
+
+// These additional readings can go stale without affecting the critical
+// readings diagnostic or moving any address onto the fast schedule.
+uint8_t stale_bit(uint8_t address) {
+  switch (address) {
+    case field_mixing_tank_temperature::address: return 16;
+    case field_pump_speed::address: return 32;  // Also the three-way valve.
+    case field_fan_speed::address: return 64;
+    default: return critical_bit(address);
   }
 }
 
@@ -61,6 +75,8 @@ void Runtime::add_address(uint8_t address) {
   for (const auto &poll : polls_)
     if (poll.address == address)
       return;
+  if (address == field_fan_speed::address)
+    fan_enabled_ = true;
   if (address != 0xff)
     polls_.push_back({address});
 }
@@ -75,7 +91,8 @@ void Runtime::request_cycle() {
     return;
   polls_pending_ = true;
   for (auto &poll : polls_)
-    if (!fast_ms_ || (!critical_bit(poll.address) && !slow(poll.address)))
+    if (poll.address != field_fan_speed::address &&
+        (!fast_ms_ || (!critical_bit(poll.address) && !slow(poll.address))))
       poll.due = true;
 }
 
@@ -125,10 +142,10 @@ void Runtime::record_poll(uint8_t address, bool success) {
     if (success) {
       poll.misses = 0;
       poll.fresh = true;
-      stale_mask_ &= ~critical_bit(address);
-    } else if (poll.fresh && ++poll.misses >= 2) {
+      stale_mask_ &= ~stale_bit(address);
+    } else if (poll.fresh && (address == field_fan_speed::address || ++poll.misses >= 2)) {
       poll.fresh = false;
-      stale_mask_ |= critical_bit(address);
+      stale_mask_ |= stale_bit(address);
     }
     return;
   }
@@ -145,8 +162,8 @@ uint8_t Runtime::take_stale_address() {
   if (!stale_mask_)
     return 0;
   for (const auto &poll : polls_) {
-    if (stale_mask_ & critical_bit(poll.address)) {
-      stale_mask_ &= ~critical_bit(poll.address);
+    if (stale_mask_ & stale_bit(poll.address)) {
+      stale_mask_ &= ~stale_bit(poll.address);
       return poll.address;
     }
   }
@@ -240,7 +257,7 @@ void Runtime::disconnected(uint32_t now) {
     complete_command(false);
   for (auto &poll : polls_) {
     if (poll.fresh)
-      stale_mask_ |= critical_bit(poll.address);
+      stale_mask_ |= stale_bit(poll.address);
     poll.fresh = false;
     poll.misses = 0;
   }
@@ -256,11 +273,16 @@ void Runtime::timeout(uint32_t now) {
     reconnect_delay_ = std::min<uint32_t>(reconnect_delay_ * 2, 30000);
     return;
   }
+  if (expired == Waiting::FAN) {
+    fan_attempts_ = 0;
+    record_poll(address_, false);
+  }
   if (expired == Waiting::POLL || expired == Waiting::READBACK)
     record_poll(address_, false);
   // Allow unsupported individual addresses. A whole silent scan (at least
   // three requests) means the session can no longer be trusted.
-  if (++consecutive_timeouts_ >= std::max<size_t>(3, polls_.size())) {
+  const size_t scan_size = polls_.size() - (fan_enabled_ ? 1 : 0);
+  if (++consecutive_timeouts_ >= std::max<size_t>(3, scan_size)) {
     disconnected(now);
     return;
   }
@@ -286,6 +308,10 @@ const uint8_t *Runtime::read_request(uint8_t address, Waiting kind) {
   tx_[3] = 0x7a;
   tx_[4] = PAYLOAD;
   tx_[5] = address;
+  if (kind == Waiting::FAN) {
+    tx_[6] = FAN_SERVICE_CODE >> 8;
+    tx_[7] = FAN_SERVICE_CODE & 0xff;
+  }
   tx_[FRAME - 1] = checksum(tx_);
   address_ = address;
   waiting_ = kind;
@@ -319,8 +345,15 @@ const uint8_t *Runtime::next_frame(uint32_t now) {
       return read_request(address, Waiting::POLL);
     }
   }
-  if (!count_)
-    return nullptr;
+  if (!count_) {
+    // Use only idle slots, including while waiting for the outdoor unit.
+    // A pending service response must never hold up a SET or a normal poll.
+    if (!fan_enabled_ || now - last_fan_ms_ < (fan_attempts_ ? FAN_RETRY_MS : FAN_INTERVAL_MS))
+      return nullptr;
+    last_fan_ms_ = sent_at_ = now;
+    ++fan_attempts_;
+    return read_request(field_fan_speed::address, Waiting::FAN);
+  }
 
   sent_at_ = now;
   const auto &command = queue_[head_];
@@ -345,6 +378,7 @@ const uint8_t *Runtime::next_frame(uint32_t now) {
 
 bool Runtime::accept(uint32_t now) {
   const auto kind = waiting_;
+  bool publish = false;
   switch (kind) {
     case Waiting::CONNECT:
       if (rx_[1] != 0x7a)
@@ -357,15 +391,34 @@ bool Runtime::accept(uint32_t now) {
       polls_pending_ = true;
       cursor_[0] = cursor_[1] = 0;
       last_fast_ = last_slow_ = now;
+      fan_attempts_ = 0;
+      last_fan_ms_ = now - FAN_INTERVAL_MS;
       for (auto &poll : polls_)
-        poll.due = true;
+        poll.due = poll.address != field_fan_speed::address;
       break;
+
+    case Waiting::FAN: {
+      if (rx_[1] != 0x62 || rx_[5] != field_fan_speed::address)
+        return false;
+      const uint16_t code = (rx_[6] << 8) | rx_[7];
+      const uint8_t status = rx_[8];
+      // The FTC may return an empty payload while the result is pending.
+      if (code != FAN_SERVICE_CODE && !(status == 0 && code == 0))
+        return false;
+      if (status == 0 && fan_attempts_ < FAN_MAX_ATTEMPTS)
+        break;
+      fan_attempts_ = 0;
+      publish = status == 1 || status == 2;
+      record_poll(address_, publish);
+      break;
+    }
 
     case Waiting::POLL:
     case Waiting::ZONE1_TARGET:
     case Waiting::READBACK:
       if (rx_[1] != 0x62 || rx_[5] != address_)
         return false;
+      publish = true;
       record_poll(address_, true);
       if (address_ == field_zone1_room_temp_setpoint::address) {
         std::memcpy(zone1_target_, rx_ + field_zone1_room_temp_setpoint::varIndex, 2);
@@ -407,7 +460,7 @@ bool Runtime::accept(uint32_t now) {
   finished_at_ = now;
   consecutive_timeouts_ = 0;
   waiting_ = Waiting::NONE;
-  return kind == Waiting::POLL || kind == Waiting::READBACK || kind == Waiting::ZONE1_TARGET;
+  return publish;
 }
 
 void Runtime::expire_partial(uint32_t now) {

@@ -8,6 +8,7 @@ It is highly inspired by https://github.com/BartGijsbers/CN105Gateway.
 - [Installing](#installing)
   - [If you are experienced with ESPHome](#if-you-are-experienced-with-esphome)
   - [If you are new to ESPHome](#if-you-are-new-to-esphome)
+- [Fan, mixing tank, pump and valve readings](#fan-mixing-tank-pump-and-valve-readings)
 - [Polling and diagnostics](#polling-and-diagnostics)
 - [Cookbook](#cookbook)
 - [Contributing](#contributing)
@@ -103,9 +104,26 @@ If you have an USB-to-ESP device, it should be possible to install directly from
 
 <img src="https://github.com/hallonstedt/esphome-ecodan-heatpump/assets/55149768/f15695cd-aaca-4c34-b852-bd0ec2742110" width="800">
 
+## Fan, mixing tank, pump and valve readings
+
+The standard [heatpump.yaml](heatpump.yaml) package includes these four read-only entities. Rebuild and install the firmware to add them to Home Assistant. Custom configurations can use the keys below in their existing Ecodan platform blocks.
+
+| Entity | ESPHome platform and key | What the FTC reports |
+| --- | --- | --- |
+| Fan speed | `sensor` · `fan_speed` | Outdoor fan RPM via service code 19 on models that support it. A stopped fan can report 0 RPM. |
+| Mixing tank temperature | `sensor` · `mixing_tank_temperature` | Temperature in °C from THW10. A buffer tank alone is insufficient. The FTC needs a connected probe and support for this reading. |
+| Pump speed | `sensor` · `pump_speed` | Primary pump control level 0–5, decoded from the PWM signal. The FTC provides no measured motor RPM in this field. |
+| 3-way valve | `binary_sensor` · `three_way_valve` | ON when the FTC activates the first three-way valve output. The signal cannot confirm mechanical position or which pipe receives flow. |
+
+Pump speed and valve state share one status request (`0x15`). PWM values 100, 52, 41, 31, 20 and 0 correspond to levels 0 through 5 respectively. Unrecognized values and missing or faulty THW10 readings (`0x0F`) appear as unknown.
+
+The fan uses a separate read-only service request (`0xA3`). It runs when the bus is idle after connection and about every two minutes thereafter. While the FTC reports a pending result, the component asks again at least one second apart, up to ten requests in total. Normal polls and control commands take precedence. An unsupported or failed request leaves the fan reading unknown. Omit `fan_speed` in custom configurations to skip service requests.
+
+The decoding follows the [gekkekoe implementation](https://github.com/gekkekoe/esphome-ecodan-hp/blob/f93f38bb794c547a4ab9fd37287734de5b489c5f/components/ecodan/response.cpp) and the [CN105 protocol notes](https://github.com/F1p/Mitsubishi-CN105-Protocol-Decode/blob/master/documentation/Protocol.md).
+
 ## Polling and diagnostics
 
-The ESPHome device handles the CN105 serial link. Home Assistant receives entity updates through the native API. Existing installations can keep their YAML. The component reads each configured status address once on connection and on each regular poll, every 30 seconds by default. Several entities can share one address.
+The ESPHome device handles the CN105 serial link. Home Assistant receives entity updates through the native API. Existing installations can keep their YAML. Regular status reads run on connection and every 30 seconds by default. Fan speed uses its own service schedule. Several entities can share one address.
 
 ### Optional faster readings
 
@@ -130,6 +148,7 @@ With priority polling enabled, the device schedules only the addresses used by c
 | Defrost, DHW phase, water temperatures and operating mode | Every 5 seconds, minimum interval 3 seconds |
 | Runtime and yesterday’s energy totals | Every 5 minutes, minimum interval 30 seconds |
 | DIP switches | After connection, with retries on the slow schedule until successful |
+| Fan speed | About every 2 minutes, when the bus is idle |
 | Other readings | Every `update_interval` |
 
 Faster readings increase serial traffic. A poll can run later if the FTC is busy or a command needs a readback. Repeated polls for the same address are combined while pending.
@@ -204,7 +223,7 @@ Run the deterministic transport tests from the repository root with a C++17 comp
 
 ```sh
 g++ -std=c++17 -Wall -Wextra -Werror -pedantic -Icomponents/ecodan \
-  components/ecodan/runtime.cpp tests/runtime_test.cpp -o /tmp/ecodan-runtime-test
+  components/ecodan/runtime.cpp components/ecodan/parser.cpp tests/runtime_test.cpp -o /tmp/ecodan-runtime-test
 /tmp/ecodan-runtime-test
 python3 tests/test_host.py
 ```

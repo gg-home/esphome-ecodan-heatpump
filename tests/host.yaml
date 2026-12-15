@@ -49,6 +49,24 @@ number:
       name: Zone 2 target
       id: second_target
 
+sensor:
+  - platform: ecodan
+    fan_speed:
+      name: Fan speed
+      id: test_fan
+    pump_speed:
+      name: Pump speed
+      id: test_pump
+    mixing_tank_temperature:
+      name: Mixing tank temperature
+      id: test_tank
+
+binary_sensor:
+  - platform: ecodan
+    three_way_valve:
+      name: 3-way valve
+      id: test_valve
+
 text_sensor:
   - platform: ecodan
     defrost:
@@ -85,8 +103,19 @@ interval:
             if (zone.mode != climate::CLIMATE_MODE_COOL || id(second_target).state == 21.5f)
               std::exit(4);
           }
-          if (verified == 6) {
+          static bool check_update = false;
+          if (!check_update && verified == 6 && id(test_fan).has_state()) {
+            if (id(test_fan).state != 850 || id(test_pump).state != 3 ||
+                id(test_tank).state != 31.5f || !id(test_valve).has_state() || !id(test_valve).state)
+              std::exit(6);
             bool valid = zone.target_temperature == 23.5f && zone.mode == climate::CLIMATE_MODE_HEAT
                 && id(second_target).state == 21.5f;
-            std::exit(valid ? 0 : 5);
+            if (!valid)
+              std::exit(5);
+            check_update = true;
+            id(hp).update();
+          }
+          if (check_update && id(test_valve).has_state() && !id(test_valve).state &&
+              id(test_pump).state == 1 && std::isnan(id(test_tank).state)) {
+            std::exit(0);
           }

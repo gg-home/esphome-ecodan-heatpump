@@ -87,6 +87,11 @@ text_sensor:
     dip_switch_7:
       name: Dip switch 7
 
+binary_sensor:
+  - platform: ecodan
+    three_way_valve:
+      name: 3-way valve
+
 sensor:
   - platform: uptime
     name: Uptime
@@ -96,6 +101,12 @@ sensor:
   - platform: ecodan
     error_code:
       name: Error code
+    fan_speed:
+      name: Fan speed
+    mixing_tank_temperature:
+      name: Mixing tank temperature
+    pump_speed:
+      name: Pump speed
     frequency:
       name: Frequency
     output_power:
