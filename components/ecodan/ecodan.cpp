@@ -258,9 +258,10 @@ void EcodanHeatpump::update() {
 }
 
 void EcodanHeatpump::submit(const Command *commands, size_t count) {
-  if (!runtime_.enqueue(commands, count))
+  if (!runtime_.enqueue(commands, count)) {
     ESP_LOGW(TAG, "Rejected command batch (connected=%d, queue=%u)", runtime_.connected(),
              static_cast<unsigned>(runtime_.queue_depth()));
+  }
 }
 
 void EcodanHeatpump::sendSerialPacket(uint8_t *sendBuffer) {
@@ -292,13 +293,15 @@ void EcodanHeatpump::loop() {
     write_array(packet, packet[4] + 6);
 
   if (was_connected != runtime_.connected()) {
-    if (was_connected)
+    if (was_connected) {
       ESP_LOGW(TAG, "FTC stopped responding, reconnecting");
-    else
+    } else {
       ESP_LOGI(TAG, "FTC connected");
+    }
   }
-  if (failures != runtime_.diagnostics().failed_commands)
+  if (failures != runtime_.diagnostics().failed_commands) {
     ESP_LOGW(TAG, "FTC command failed or could not be confirmed");
+  }
   while (const auto address = runtime_.take_stale_address())
     invalidate(address);
 }
