@@ -139,7 +139,7 @@ void EcodanNumber::control(float value) {
         } else if (this->key_.find("zone2") != std::string::npos) { \
           cooling = this->heatpump_->isCoolingZone2(); \
         } else { \
-          ESP_LOGE(TAG, "Climate: Invalid zone %s", this->key_); \
+          ESP_LOGE(TAG, "Climate: Invalid zone %s", this->key_.c_str()); \
           return; \
         } \
         if (cooling) { \
@@ -270,7 +270,7 @@ void EcodanClimate::control(const climate::ClimateCall &call) {
         modeString = "Heating Room Temp";
         cooling = false;
       } else {
-        ESP_LOGE(TAG, "Climate: Invalid mode %d", mode);
+        ESP_LOGE(TAG, "Climate: Invalid mode %d", static_cast<int>(mode.value()));
         return;
       }
       if (this->zone_ == 1) {

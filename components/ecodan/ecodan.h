@@ -18,7 +18,9 @@
 #include <string>
 #include <vector>
 #define CONNECT_LEN 8
-#define HEADER_LEN 8
+// Prefixed to avoid colliding with ESPHome core's frame_reader.h, which uses
+// HEADER_LEN as a template identifier on the ESP-IDF platform.
+#define ECODAN_HEADER_LEN 8
 #define RCVD_PKT_FAIL 0
 #define RCVD_PKT_CONNECT_SUCCESS 1
 #define READOUT_DELAY 100 // Delay between individual sensor reads
