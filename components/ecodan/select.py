@@ -65,13 +65,9 @@ async def to_code(config):
             if key == CONF_MODE_SELECT:
                 setter_key = CONF_MODE_SELECT_Z1
             cg.add(getattr(heatpump, f"set_{setter_key}")(var))
-            # Keep the entity key as the user provided key (for entity naming and config)
-            cg.add(var.set_key(key))
-            # The ECODAN_SELECT_LIST macro must reference the internal compile-time name
-            internal_key = key
-            if key == CONF_MODE_SELECT:
-                internal_key = CONF_MODE_SELECT_Z1
-            selects.append(f"F({internal_key})")
+            # Dispatch legacy mode_select writes to the same field used for reads.
+            cg.add(var.set_key(setter_key))
+            selects.append(f"F({setter_key})")
 
     cg.add_define(
         "ECODAN_SELECT_LIST(F, sep)", cg.RawExpression(" sep ".join(selects))

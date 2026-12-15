@@ -1,0 +1,92 @@
+# The test runner supplies a temporary pseudo-terminal.
+esphome:
+  name: ecodan-test
+  compile_process_limit: 4
+
+host:
+
+logger:
+  level: VERY_VERBOSE
+
+external_components:
+  - source: ../components
+    components: [ecodan]
+
+uart:
+  port: ${test_port}
+  baud_rate: 2400
+  parity: EVEN
+
+ecodan:
+  id: hp
+  update_interval: 30s
+  priority_polling: {}
+
+climate:
+  - platform: ecodan
+    zone1:
+      name: Test thermostat
+      id: thermostat
+
+switch:
+  - platform: ecodan
+    prohibit_heating_zone1:
+      name: Prohibit Z1
+      id: prohibit_z1
+    prohibit_heating_zone2:
+      name: Prohibit Z2
+      id: prohibit_z2
+
+select:
+  - platform: ecodan
+    mode_select:
+      name: Legacy mode
+      id: legacy_mode
+
+number:
+  - platform: ecodan
+    zone2_room_temp_setpoint:
+      name: Zone 2 target
+      id: second_target
+
+text_sensor:
+  - platform: ecodan
+    defrost:
+      name: Defrost
+
+interval:
+  - interval: 100ms
+    then:
+      - lambda: |-
+          static bool sent = false;
+          auto &zone = *id(thermostat);
+          if (!sent && zone.target_temperature == 20 && zone.mode == climate::CLIMATE_MODE_HEAT) {
+            sent = true;
+            auto call = zone.make_call();
+            call.set_mode(climate::CLIMATE_MODE_COOL);
+            call.set_target_temperature(23.5f);
+            call.perform();
+            id(prohibit_z1).turn_on();
+            id(prohibit_z2).turn_on();
+            if (zone.target_temperature != 20 || zone.mode != climate::CLIMATE_MODE_HEAT
+                || id(prohibit_z1).state || id(prohibit_z2).state)
+              std::exit(2);
+          }
+          static bool second_batch = false;
+          const auto verified = id(hp).runtime().diagnostics().verified_commands;
+          if (!second_batch && verified == 4) {
+            second_batch = true;
+            bool valid = zone.target_temperature == 23.5f && zone.mode == climate::CLIMATE_MODE_COOL
+                && id(prohibit_z1).state && id(prohibit_z2).state;
+            if (!valid)
+              std::exit(3);
+            id(legacy_mode).make_call().set_option("Heating Room Temp").perform();
+            id(second_target).make_call().set_value(21.5f).perform();
+            if (zone.mode != climate::CLIMATE_MODE_COOL || id(second_target).state == 21.5f)
+              std::exit(4);
+          }
+          if (verified == 6) {
+            bool valid = zone.target_temperature == 23.5f && zone.mode == climate::CLIMATE_MODE_HEAT
+                && id(second_target).state == 21.5f;
+            std::exit(valid ? 0 : 5);
+          }

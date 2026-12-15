@@ -1,5 +1,8 @@
 #include "ecodan.h"
 
+#include <algorithm>
+#include <cstring>
+
 constexpr uint8_t ecodan::commands::command_power_state::packetMask[PACKET_BUFFER_SIZE];
 constexpr uint8_t ecodan::commands::command_force_dhw::packetMask[PACKET_BUFFER_SIZE];
 constexpr uint8_t ecodan::commands::command_holiday_mode::packetMask[PACKET_BUFFER_SIZE];
@@ -34,23 +37,49 @@ void EcodanSwitch::dump_config() {
   ESP_LOGCONFIG(TAG, "  Switch has key %s", this->key_.c_str());
 }
 
-void EcodanSwitch::write_state(bool state) {
-  uint8_t sendBuffer[PACKET_BUFFER_SIZE];
-  bool send = false;
-  #define ECODAN_WRITE_SWITCH(sw) \
-    if (this->key_ == #sw) { \
-      send = true; \
-      memcpy(sendBuffer, command_##sw::packetMask, PACKET_BUFFER_SIZE); \
-      sendBuffer[command_##sw::varIndex] = state ? 1 : 0; \
-      if (this->key_ == "zone1_cooling_prohibit") \
-        sendBuffer[15] = 1; \
-    }
-    ECODAN_SWITCH_LIST(ECODAN_WRITE_SWITCH, )
-  if (send == false) {
-    return;
+namespace {
+
+// Keep the existing wire masks and associate each write with its status field.
+template<class Mask, class Field>
+Command make_setting(uint8_t value) {
+  Command cmd;
+  std::memcpy(cmd.bytes, Mask::packetMask, PACKET_BUFFER_SIZE);
+  cmd.bytes[Mask::varIndex] = value;
+  cmd.verify(Field::address, Field::varIndex, Mask::varIndex);
+  return cmd;
+}
+
+template<class Mask, class Field>
+Command make_temperature(float value) {
+  const auto raw = static_cast<uint16_t>(std::lround(value * 100));
+  auto cmd = make_setting<Mask, Field>(raw >> 8);
+  cmd.bytes[Mask::varIndex + 1] = raw & 0xff;
+  cmd.width = 2;
+  return cmd;
+}
+
+Command room_target(uint8_t zone, bool cooling, float value) {
+  if (zone == 1) {
+    return cooling ? make_temperature<command_cooling_zone1_room_temp_setpoint, field_zone1_room_temp_setpoint>(value)
+                   : make_temperature<command_heating_zone1_room_temp_setpoint, field_zone1_room_temp_setpoint>(value);
   }
-  this->heatpump_->sendSerialPacket(sendBuffer);
-  this->publish_state(state);
+  return cooling ? make_temperature<command_cooling_zone2_room_temp_setpoint, field_zone2_room_temp_setpoint>(value)
+                 : make_temperature<command_heating_zone2_room_temp_setpoint, field_zone2_room_temp_setpoint>(value);
+}
+
+}  // namespace
+
+void EcodanSwitch::write_state(bool state) {
+#define ECODAN_WRITE_SWITCH(sw) \
+  if (key_ == #sw) { \
+    auto cmd = make_setting<command_##sw, field_##sw>(state); \
+    if (key_ == "force_dhw") \
+      cmd.address = 0; \
+    heatpump_->submit(&cmd); \
+    return; \
+  }
+  // The legacy force_dhw sensor reports a running phase, not a boost acknowledgement.
+  ECODAN_SWITCH_LIST(ECODAN_WRITE_SWITCH, )
 }
 
 void EcodanSelect::dump_config() {
@@ -59,21 +88,13 @@ void EcodanSelect::dump_config() {
 }
 
 void EcodanSelect::control(const std::string &value) {
-  uint8_t sendBuffer[PACKET_BUFFER_SIZE];
-  bool send = false;
-  #define ECODAN_WRITE_SELECT(sl) \
-    if (this->key_ == #sl) { \
-      send = true; \
-      memcpy(sendBuffer, command_##sl::packetMask, PACKET_BUFFER_SIZE); \
-      uint8_t mode = parseModeStringToInt(command_##sl::varType, value); \
-      sendBuffer[command_##sl::varIndex] = mode; \
-    }
-    ECODAN_SELECT_LIST(ECODAN_WRITE_SELECT, )
-  if (send == false) {
-    return;
+#define ECODAN_WRITE_SELECT(sl) \
+  if (key_ == #sl) { \
+    auto cmd = make_setting<command_##sl, field_##sl>(parseModeStringToInt(command_##sl::varType, value)); \
+    heatpump_->submit(&cmd); \
+    return; \
   }
-  this->heatpump_->sendSerialPacket(sendBuffer);
-  this->publish_state(value);
+  ECODAN_SELECT_LIST(ECODAN_WRITE_SELECT, )
 }
 
 void EcodanNumber::dump_config() {
@@ -82,85 +103,25 @@ void EcodanNumber::dump_config() {
 }
 
 void EcodanNumber::control(float value) {
-  uint8_t sendBuffer[PACKET_BUFFER_SIZE], temp1, temp2;
-  uint16_t temperature = value * 100;
-  temp1 = (uint8_t) (temperature >> 8);
-  temp2 = (uint8_t) (temperature & 0x00ff);
-  bool send = false;
-  
-  // Special handling for zone2_room_temp_setpoint - include current Zone 1 value
-  if (this->key_ == "zone2_room_temp_setpoint") {
-    send = true;
-    bool cooling = this->heatpump_->isCoolingZone2();
-    if (cooling) {
-      memcpy(sendBuffer, command_cooling_zone2_room_temp_setpoint::packetMask, PACKET_BUFFER_SIZE);
-    } else {
-      memcpy(sendBuffer, command_heating_zone2_room_temp_setpoint::packetMask, PACKET_BUFFER_SIZE);
-    }
-    
-    
-    // Get current Zone 1 room temperature setpoint
-    float zone1_temp = this->heatpump_->get_zone1_room_temp_setpoint();
-    uint16_t zone1_temperature = zone1_temp * 100;
-    uint8_t zone1_temp1 = (uint8_t) (zone1_temperature >> 8);
-    uint8_t zone1_temp2 = (uint8_t) (zone1_temperature & 0x00ff);
-    
-    // Fill Zone 1 position (bytes 15-16)
-    sendBuffer[15] = zone1_temp1;
-    sendBuffer[16] = zone1_temp2;
-    
-    // Fill Zone 2 position (bytes 17-18)
-    if (cooling) {
-      sendBuffer[command_cooling_zone2_room_temp_setpoint::varIndex] = temp1;
-      sendBuffer[command_cooling_zone2_room_temp_setpoint::varIndex + 1] = temp2;
-    } else {
-      sendBuffer[command_heating_zone2_room_temp_setpoint::varIndex] = temp1;
-      sendBuffer[command_heating_zone2_room_temp_setpoint::varIndex + 1] = temp2;
-    }
-    
-    ESP_LOGV(TAG, "Zone 2 setpoint: %.1f°C (preserving Zone 1: %.1f°C)", value, zone1_temp);
-  } else {
-    #define ECODAN_WRITE_NUMBER(nb) \
-      if (this->key_ == #nb) { \
-        send = true; \
-        memcpy(sendBuffer, command_##nb::packetMask, PACKET_BUFFER_SIZE); \
-        sendBuffer[command_##nb::varIndex] = temp1; \
-        sendBuffer[command_##nb::varIndex + 1] = temp2; \
-        ESP_LOGV(TAG, "Setting %s to %.1f°C", #nb, value); \
-      }
-      ECODAN_NUMBER_GENERIC_LIST(ECODAN_WRITE_NUMBER, )
-      
-    #define ECODAN_WRITE_HEATCOOL_NUMBER(hcnb) \
-      if (this->key_ == #hcnb) { \
-        send = true; \
-        bool cooling; \
-        if (this->key_.find("zone1") != std::string::npos) { \
-          cooling = this->heatpump_->isCoolingZone1(); \
-        } else if (this->key_.find("zone2") != std::string::npos) { \
-          cooling = this->heatpump_->isCoolingZone2(); \
-        } else { \
-          ESP_LOGE(TAG, "Climate: Invalid zone %s", this->key_.c_str()); \
-          return; \
-        } \
-        if (cooling) { \
-          memcpy(sendBuffer, command_cooling_##hcnb::packetMask, PACKET_BUFFER_SIZE); \
-          sendBuffer[command_cooling_##hcnb::varIndex] = temp1; \
-          sendBuffer[command_cooling_##hcnb::varIndex + 1] = temp2; \
-        } else { \
-          memcpy(sendBuffer, command_heating_##hcnb::packetMask, PACKET_BUFFER_SIZE); \
-          sendBuffer[command_heating_##hcnb::varIndex] = temp1; \
-          sendBuffer[command_heating_##hcnb::varIndex + 1] = temp2; \
-        } \
-        ESP_LOGV(TAG, "Setting %s to %.1f°C", #hcnb, value); \
-      }
-      ECODAN_NUMBER_HEATCOOL_LIST(ECODAN_WRITE_HEATCOOL_NUMBER, )
-  }
-  
-  if (send == false) {
+  if (!std::isfinite(value))
     return;
+#define ECODAN_WRITE_NUMBER(nb) \
+  if (key_ == #nb) { \
+    auto cmd = make_temperature<command_##nb, field_##nb>(value); \
+    heatpump_->submit(&cmd); \
+    return; \
   }
-  this->heatpump_->sendSerialPacket(sendBuffer);
-  this->publish_state(value);
+  ECODAN_NUMBER_GENERIC_LIST(ECODAN_WRITE_NUMBER, )
+
+#define ECODAN_WRITE_HEATCOOL_NUMBER(nb) \
+  if (key_ == #nb) { \
+    const bool cooling = heatpump_->requested_cooling(key_.find("zone1") == 0 ? 1 : 2); \
+    auto cmd = cooling ? make_temperature<command_cooling_##nb, field_##nb>(value) \
+                       : make_temperature<command_heating_##nb, field_##nb>(value); \
+    heatpump_->submit(&cmd); \
+    return; \
+  }
+  ECODAN_NUMBER_HEATCOOL_LIST(ECODAN_WRITE_HEATCOOL_NUMBER, )
 }
 
 void EcodanClimate::dump_config() {
@@ -170,7 +131,7 @@ void EcodanClimate::dump_config() {
 
 void EcodanClimate::setup() {
   this->target_temperature = NAN;
-  this->action = climate::CLIMATE_ACTION_HEATING;
+  this->action = climate::CLIMATE_ACTION_IDLE;
 }
 
 climate::ClimateTraits EcodanClimate::traits() {
@@ -193,283 +154,133 @@ climate::ClimateTraits EcodanClimate::traits() {
 }
 
 void EcodanClimate::control(const climate::ClimateCall &call) {
-  if (this->heatpump_ == nullptr) {
-    ESP_LOGE(TAG, "Climate Zone %d: Heatpump not set", this->zone_);
+  if (!heatpump_ || (zone_ != 1 && zone_ != 2))
     return;
-  }
 
-  bool state_changed = false;
-
-  if (call.get_target_temperature().has_value()) {
-    float target_temp = *call.get_target_temperature();
-    float step = this->get_traits().get_visual_target_temperature_step();
-    
-    target_temp = round(target_temp / step) * step;
-    
-    if (std::abs(this->target_temperature - target_temp) > 0.01f) {
-      uint8_t sendBuffer[PACKET_BUFFER_SIZE];
-      uint16_t temperature = target_temp * 100;
-      uint8_t temp1 = (uint8_t) (temperature >> 8);
-      uint8_t temp2 = (uint8_t) (temperature & 0x00ff);
-      
-      if (this->zone_ == 1) {
-        bool cooling = this->heatpump_->isCoolingZone1();
-        if (cooling) {
-          memcpy(sendBuffer, command_cooling_zone1_room_temp_setpoint::packetMask, PACKET_BUFFER_SIZE);
-          sendBuffer[command_cooling_zone1_room_temp_setpoint::varIndex] = temp1;
-          sendBuffer[command_cooling_zone1_room_temp_setpoint::varIndex + 1] = temp2;
-        } else {
-          memcpy(sendBuffer, command_heating_zone1_room_temp_setpoint::packetMask, PACKET_BUFFER_SIZE);
-          sendBuffer[command_heating_zone1_room_temp_setpoint::varIndex] = temp1;
-          sendBuffer[command_heating_zone1_room_temp_setpoint::varIndex + 1] = temp2;
-        }
-      } else if (this->zone_ == 2) {
-        bool cooling = this->heatpump_->isCoolingZone2();
-        if (cooling) {
-          memcpy(sendBuffer, command_cooling_zone2_room_temp_setpoint::packetMask, PACKET_BUFFER_SIZE);
-        } else {
-          memcpy(sendBuffer, command_heating_zone2_room_temp_setpoint::packetMask, PACKET_BUFFER_SIZE);
-        }
-        
-        float zone1_temp = this->heatpump_->get_zone1_room_temp_setpoint();
-        uint16_t zone1_temperature = zone1_temp * 100;
-        uint8_t zone1_temp1 = (uint8_t) (zone1_temperature >> 8);
-        uint8_t zone1_temp2 = (uint8_t) (zone1_temperature & 0x00ff);
-        
-        sendBuffer[15] = zone1_temp1;
-        sendBuffer[16] = zone1_temp2;
-        if (cooling) {
-          sendBuffer[command_cooling_zone2_room_temp_setpoint::varIndex] = temp1;
-          sendBuffer[command_cooling_zone2_room_temp_setpoint::varIndex + 1] = temp2;
-        } else {
-          sendBuffer[command_heating_zone2_room_temp_setpoint::varIndex] = temp1;
-          sendBuffer[command_heating_zone2_room_temp_setpoint::varIndex + 1] = temp2;
-        }
-      } else {
-        ESP_LOGE(TAG, "Climate: Invalid zone %d", this->zone_);
-        return;
-      }
-      
-      this->heatpump_->sendSerialPacket(sendBuffer);
-
-      this->target_temperature = target_temp;
-      state_changed = true;
-    }
-  }
-
+  Command batch[2];
+  size_t count = 0;
+  bool cooling = mode == climate::CLIMATE_MODE_COOL;
+  const bool mode_pending = heatpump_->runtime().has_pending_mode(zone_, cooling);
   if (call.get_mode().has_value()) {
-    auto mode = call.get_mode();
-    if (this->mode != mode) {
-      uint8_t sendBuffer[PACKET_BUFFER_SIZE];
-      std::string modeString;
-      bool cooling;
-      if (mode == climate::CLIMATE_MODE_COOL) {
-        modeString = "Cooling Flow Temp";
-        cooling = true;
-      } else if (mode == climate::CLIMATE_MODE_HEAT) {
-        modeString = "Heating Room Temp";
-        cooling = false;
-      } else {
-        ESP_LOGE(TAG, "Climate: Invalid mode %d", static_cast<int>(mode.value()));
-        return;
-      }
-      if (this->zone_ == 1) {
-        memcpy(sendBuffer, command_mode_select_zone1::packetMask, PACKET_BUFFER_SIZE);
-        uint8_t modeInt = parseModeStringToInt(command_mode_select_zone1::varType, modeString);
-        sendBuffer[command_mode_select_zone1::varIndex] = modeInt;
-        this->heatpump_->setCoolingZone1(cooling);
-      } else if (this->zone_ == 2) {
-        memcpy(sendBuffer, command_mode_select_zone2::packetMask, PACKET_BUFFER_SIZE);
-        uint8_t modeInt = parseModeStringToInt(command_mode_select_zone2::varType, modeString);
-        sendBuffer[command_mode_select_zone2::varIndex] = modeInt;
-        this->heatpump_->setCoolingZone2(cooling);
-      } else {
-        ESP_LOGE(TAG, "Climate: Invalid zone %d", this->zone_);
-      }
-      
-      this->heatpump_->sendSerialPacket(sendBuffer);
-
-      this->mode = *mode;
-      state_changed = true;
+    const auto requested = *call.get_mode();
+    if (requested != climate::CLIMATE_MODE_COOL && requested != climate::CLIMATE_MODE_HEAT)
+      return;
+    const bool want_cooling = requested == climate::CLIMATE_MODE_COOL;
+    if (mode_pending ? want_cooling != cooling : mode != requested) {
+      cooling = want_cooling;
+      const uint8_t mode_code = cooling ? 4 : 0;  // Cooling flow / heating room
+      batch[count++] = zone_ == 1 ? make_setting<command_mode_select_zone1, field_mode_select_zone1>(mode_code)
+                                 : make_setting<command_mode_select_zone2, field_mode_select_zone2>(mode_code);
     }
   }
-
-  if (state_changed) {
-    this->publish_state();
+  if (call.get_target_temperature().has_value()) {
+    const float step = get_traits().get_visual_target_temperature_step();
+    const float target = std::round(*call.get_target_temperature() / step) * step;
+    if (std::isfinite(target) && (!std::isfinite(target_temperature) ||
+        std::abs(target_temperature - target) > 0.01f || heatpump_->runtime().pending_target(zone_)))
+      batch[count++] = room_target(zone_, cooling, target);
   }
+  if (count == 2)
+    batch[1].requires_previous = true;
+  if (count)
+    heatpump_->submit(batch, count);
 }
 
-EcodanHeatpump::EcodanHeatpump (uart::UARTComponent *parent) : uart::UARTDevice(parent) {}
+EcodanHeatpump::EcodanHeatpump(uart::UARTComponent *parent) : uart::UARTDevice(parent) {}
+
+bool EcodanHeatpump::requested_cooling(uint8_t zone) const {
+  bool cooling = zone == 1 ? isCoolingZone1_ : isCoolingZone2_;
+  runtime_.has_pending_mode(zone, cooling);
+  return cooling;
+}
 
 void EcodanHeatpump::setup() {
-  // This will be called by App.setup()
-  buildEntityList();
-  state_ = ComponentState::INITIALIZING;
-  last_read_time_ = millis(); // Initialize timing
-  
-  // Initialize operation queue
-  pending_operation_.is_pending = false;
-  operation_in_progress_ = false;
-  
-  // Initialize climate entities with correct mode and action
-  if (climate_zone1_ != nullptr) {
-    climate_zone1_->action = climate::CLIMATE_ACTION_HEATING;
-  }
-  if (climate_zone2_ != nullptr) {
-    climate_zone2_->action = climate::CLIMATE_ACTION_HEATING;
+#define ECODAN_REGISTER(type, key) \
+  if (type##_##key##_) runtime_.add_address(field_##key::address);
+#define ECODAN_ADD_SENSOR(key) ECODAN_REGISTER(s, key)
+#define ECODAN_ADD_TEXT_SENSOR(key) ECODAN_REGISTER(ts, key)
+#define ECODAN_ADD_SWITCH(key) ECODAN_REGISTER(sw, key)
+#define ECODAN_ADD_SELECT(key) ECODAN_REGISTER(sl, key)
+#define ECODAN_ADD_NUMBER(key) ECODAN_REGISTER(nb, key)
+  ECODAN_SENSOR_LIST(ECODAN_ADD_SENSOR, )
+  ECODAN_TEXT_SENSOR_LIST(ECODAN_ADD_TEXT_SENSOR, )
+  ECODAN_SWITCH_LIST(ECODAN_ADD_SWITCH, )
+  ECODAN_SELECT_LIST(ECODAN_ADD_SELECT, )
+  ECODAN_NUMBER_LIST(ECODAN_ADD_NUMBER, )
+
+  for (auto *zone : {climate_zone1_, climate_zone2_}) {
+    if (!zone)
+      continue;
+    // Both zones share these status frames.
+    runtime_.add_address(field_zone1_room_temp_setpoint::address);
+    runtime_.add_address(field_zone1_room_temperature::address);
+    runtime_.add_address(field_mode_select_zone1::address);
+    if (zone->zone_activity_action_)
+      runtime_.add_address(field_zone_activity_status::address);
   }
 }
 
 void EcodanHeatpump::update() {
-  // Called at configured update_interval (default: 30s)
-  // Start a new reading cycle if we're idle
-  if (state_ == ComponentState::IDLE && isInitialized) {
-    current_entity_index_ = 0;
-    state_ = ComponentState::READING_ENTITIES;
-    ESP_LOGI(TAG, "Starting new sensor reading cycle");
-  }
+  runtime_.request_cycle();
 }
 
-void EcodanHeatpump::loop() {
-  // Called frequently by ESPHome main loop
-  // Handle state machine and serial communication
-  processStateMachine();
-}
-
-void EcodanHeatpump::initialize() {
-  int i;
-  for (i = 0; i < CONNECT_LEN; i++) {
-    write(CONNECT[i]);
-  }
-  flush();
-  ESP_LOGV(TAG, "Sent connect command");
-}
-
-void EcodanHeatpump::receiveSerialPacket() {
-  if (readPacket(receive_buffer_) == RCVD_PKT_CONNECT_SUCCESS) {
-    parsePacket(receive_buffer_);
-  }
-}
-
-static void logRawPacket(const char *tag, const uint8_t *data, uint8_t checksum_index) {
-  char buffer[128];
-  int pos = 0;
-
-  buffer[0] = '\0';
-
-  for (int i = 0; i <= checksum_index && pos < sizeof(buffer) - 4; i++) {
-    pos += snprintf(buffer + pos, sizeof(buffer) - pos, "%02X ", data[i]);
-  }
-
-  ESP_LOGI(tag, "RAW RX: %s", buffer);
-}
-
-int EcodanHeatpump::readPacket(uint8_t *data) {
-  // Non-blocking read - only process available bytes
-  while (available() > 0) {
-    switch (read_state_) {
-      case 0: // Looking for start byte
-        data[0] = read();
-        if (data[0] == CONNECT[0]) {
-          read_state_ = 1;
-          bytes_read_ = 1;
-          ESP_LOGV(TAG, "Found start byte");
-        }
-        break;
-        
-      case 1: // Reading header
-        if (bytes_read_ < 5) {
-          data[bytes_read_] = read();
-          bytes_read_++;
-          if (bytes_read_ == 5) {
-            expected_length_ = data[4] + 5;
-            read_state_ = 2;
-            ESP_LOGV(TAG, "Read header, expecting %d total bytes", expected_length_ + 1);
-          }
-        }
-        break;
-        
-      case 2: // Reading payload and checksum
-        if (bytes_read_ <= expected_length_) {
-          data[bytes_read_] = read();
-          bytes_read_++;
-          
-          if (bytes_read_ > expected_length_) {
-            // We have the complete packet including checksum
-            uint8_t checksum = calculateCheckSum(data);
-            
-            if (data[expected_length_] == checksum) {
-              logRawPacket(TAG, data, expected_length_);
-              // Reset state for next packet
-              read_state_ = 0;
-              bytes_read_ = 0;
-              expected_length_ = 0;
-              
-              ESP_LOGV(TAG, "Received packet: type=0x%02x, address=0x%02x", data[1], data[5]);
-              
-              if (data[1] == 0x7a) {
-                isInitialized = true;
-                ESP_LOGI(TAG, "Connected successfully");
-              }
-              return RCVD_PKT_CONNECT_SUCCESS;
-            } else {
-              ESP_LOGE(TAG, "CRC ERROR: expected 0x%02x, got 0x%02x (at data[%d])", checksum, data[expected_length_], expected_length_);
-              // Reset state on error
-              read_state_ = 0;
-              bytes_read_ = 0;
-              expected_length_ = 0;
-            }
-          }
-        }
-        break;
-    }
-  }
-  
-  return RCVD_PKT_FAIL; // No complete packet yet
+void EcodanHeatpump::submit(const Command *commands, size_t count) {
+  if (!runtime_.enqueue(commands, count))
+    ESP_LOGW(TAG, "Rejected command batch (connected=%d, queue=%u)", runtime_.connected(),
+             static_cast<unsigned>(runtime_.queue_depth()));
 }
 
 void EcodanHeatpump::sendSerialPacket(uint8_t *sendBuffer) {
-  // Queue user commands for sending
-  ESP_LOGV(TAG, "Queuing user command");
-  queueCommand(sendBuffer);
+  Command cmd;
+  if (sendBuffer && sendBuffer[4] == 16)
+    std::memcpy(cmd.bytes, sendBuffer, 5 + 16);  // Runtime supplies the checksum.
+  submit(&cmd);
 }
 
-uint8_t EcodanHeatpump::calculateCheckSum(uint8_t *data) {
-  uint8_t dataLength = 0;
-  int dataSum = 0;
-  uint8_t checksum = 0;
-
-  dataLength = data[4] + 5;
-  
-  for (int i = 0; i < dataLength; i++) { // sum up the header bytes...
-    dataSum += data[i];
+void EcodanHeatpump::loop() {
+  const auto now = millis();
+  const bool was_connected = runtime_.connected();
+  const auto failures = runtime_.diagnostics().failed_commands;
+  // Bound work even if the line is noisy. Two full frames exceed the input
+  // expected during a normal loop iteration at 2400 baud.
+  size_t remaining = std::min<size_t>(available(), 2 * PACKET_BUFFER_SIZE);
+  uint8_t byte;
+  while (remaining && read_byte(&byte)) {
+    --remaining;
+    if (auto *packet = runtime_.receive(byte, now)) {
+#ifdef ESPHOME_LOG_HAS_VERY_VERBOSE
+      char hex[3 * PACKET_BUFFER_SIZE];
+      ESP_LOGVV(TAG, "RX %s", format_hex_pretty_to(hex, packet, packet[4] + 6));
+#endif
+      parsePacket(packet);
+    }
   }
-  checksum = (0xfc - dataSum) & 0xff; // calculate checksum
-  return checksum;
+  if (const auto *packet = runtime_.next_frame(now))
+    write_array(packet, packet[4] + 6);
+
+  if (was_connected != runtime_.connected()) {
+    if (was_connected)
+      ESP_LOGW(TAG, "FTC stopped responding, reconnecting");
+    else
+      ESP_LOGI(TAG, "FTC connected");
+  }
+  if (failures != runtime_.diagnostics().failed_commands)
+    ESP_LOGW(TAG, "FTC command failed or could not be confirmed");
+  while (const auto address = runtime_.take_stale_address())
+    invalidate(address);
+}
+
+void EcodanHeatpump::invalidate(uint8_t address) {
+  ESP_LOGW(TAG, "Stale FTC status 0x%02x", address);
+#define ECODAN_INVALIDATE_SENSOR(key) \
+  if (s_##key##_ && field_##key::address == address) s_##key##_->publish_state(NAN);
+#define ECODAN_INVALIDATE_TEXT(key) \
+  if (ts_##key##_ && field_##key::address == address) ts_##key##_->publish_state("unknown");
+  ECODAN_SENSOR_LIST(ECODAN_INVALIDATE_SENSOR, )
+  ECODAN_TEXT_SENSOR_LIST(ECODAN_INVALIDATE_TEXT, )
 }
 
 void EcodanHeatpump::parsePacket(uint8_t *packet) {
-  ESP_LOGV(TAG, "Parsing packet: type=0x%02x, payload[0]=0x%02x", packet[1], packet[5]);
-  
-  // Handle operation responses
-  if (operation_in_progress_) {
-    if (pending_operation_.is_user_command && packet[1] == 0x61) {
-      ESP_LOGV(TAG, "User command completed");
-      operation_in_progress_ = false;
-      // Clear waiting_for_response if it was set during user command handling
-      if (waiting_for_response_) {
-        waiting_for_response_ = false;
-      }
-    } else if (!pending_operation_.is_user_command && packet[1] == 0x62 && 
-               packet[5] == pending_operation_.expected_response_address) {
-      ESP_LOGV(TAG, "Sensor read completed for address 0x%02x", packet[5]);
-      operation_in_progress_ = false;
-      waiting_for_response_ = false;
-      current_entity_index_++;
-      last_read_time_ = millis();
-    }
-  }
-  
 #define ECODAN_PUBLISH_ENTITY(e, type, parser) \
   if (this->type##_##e##_ != nullptr && \
     field_##e::address == packet[5] && \
@@ -489,133 +300,56 @@ void EcodanHeatpump::parsePacket(uint8_t *packet) {
 #define ECODAN_PUBLISH_NUMBER(p_nb) ECODAN_PUBLISH_ENTITY(p_nb, nb, parsePacketNumberItem)
   ECODAN_NUMBER_LIST(ECODAN_PUBLISH_NUMBER, )
 
-  // Update climate actions based on zone activity status
-  if (field_zone_activity_status::address == packet[5] && 0x62 == packet[1]) {
-    uint8_t zone_activity = parsePacketNumberItem(packet, field_zone_activity_status::varType, field_zone_activity_status::varIndex);
-    ESP_LOGD(TAG, "Zone activity status: %d", zone_activity);
-    
-    // Zone activity status mapping (protocol):
-    // 0 = No zones active
-    // 2 = Zone 1 active
-    // 3 = Zone 2 active
-    // 1 = Both zones active
-    if (this->climate_zone1_ != nullptr && this->climate_zone1_->zone_activity_action_) {
-      if (zone_activity == 2 || zone_activity == 1) {
-        // Zone 1 is active
-        if (this->isCoolingZone1()) {
-          this->climate_zone1_->action = climate::CLIMATE_ACTION_COOLING;
-        } else {
-          this->climate_zone1_->action = climate::CLIMATE_ACTION_HEATING;
-        }
-      } else {
-        // Zone 1 is idle
-        this->climate_zone1_->action = climate::CLIMATE_ACTION_IDLE;
-      }
-      this->climate_zone1_->publish_state();
+  // Several fields can share a frame. Publish each thermostat at most once
+  // per frame, and keep processing Zone 2 even when Zone 1 has no known mode.
+  auto update_zone = [packet](EcodanClimate *zone, bool first, bool &cooling) {
+    const auto address = packet[5];
+    if (address == field_mode_select_zone1::address) {
+      const auto mode = packet[first ? field_mode_select_zone1::varIndex : field_mode_select_zone2::varIndex];
+      if (mode <= 4)
+        cooling = mode == 3 || mode == 4;
     }
-    
-    if (this->climate_zone2_ != nullptr && this->climate_zone2_->zone_activity_action_) {
-      if (zone_activity == 3 || zone_activity == 1) {
-        // Zone 2 is active
-        if (this->isCoolingZone2()) {
-          this->climate_zone2_->action = climate::CLIMATE_ACTION_COOLING;
-        } else {
-          this->climate_zone2_->action = climate::CLIMATE_ACTION_HEATING;
-        }
-      } else {
-        // Zone 2 is idle
-        this->climate_zone2_->action = climate::CLIMATE_ACTION_IDLE;
-      }
-      this->climate_zone2_->publish_state();
-    }
-  }
-
-  if (field_operating_mode::address == packet[5] && 0x62 == packet[1]) {
-    auto operating_mode = parsePacketTextItem(packet, field_operating_mode::varType, field_operating_mode::varIndex);
-    climate::ClimateAction action;
-    if (operating_mode == "Cooling") {
-      action = climate::CLIMATE_ACTION_COOLING;
-    } else if (operating_mode == "Heating") {
-      action = climate::CLIMATE_ACTION_HEATING;
-    } else {
-      action = climate::CLIMATE_ACTION_IDLE;
-    }
-    if (this->climate_zone1_ != nullptr && !this->climate_zone1_->zone_activity_action_) {
-      this->climate_zone1_->action = action;
-      this->climate_zone1_->publish_state();
-    }
-    
-    if (this->climate_zone2_ != nullptr && !this->climate_zone2_->zone_activity_action_) {
-      this->climate_zone2_->action = action;
-      this->climate_zone2_->publish_state();
-    }
-  }
-
-  // Update climate entities with zone temperature readings
-  if (field_zone1_room_temperature::address == packet[5] && 0x62 == packet[1] && this->climate_zone1_ != nullptr) {
-    auto temperature = parsePacketNumberItem(packet, field_zone1_room_temperature::varType, field_zone1_room_temperature::varIndex);
-    ESP_LOGV(TAG, "Updating Climate Zone 1 current temperature to %.1f°C", temperature);
-    this->climate_zone1_->current_temperature = temperature;
-    this->climate_zone1_->publish_state();
-  }
-  
-  if (field_zone2_room_temperature::address == packet[5] && 0x62 == packet[1] && this->climate_zone2_ != nullptr) {
-    auto temperature = parsePacketNumberItem(packet, field_zone2_room_temperature::varType, field_zone2_room_temperature::varIndex);
-    ESP_LOGV(TAG, "Updating Climate Zone 2 current temperature to %.1f°C", temperature);
-    this->climate_zone2_->current_temperature = temperature;
-    this->climate_zone2_->publish_state();
-  }
-
-  // Update climate entities with zone setpoint readings from heat pump
-  if (field_zone1_room_temp_setpoint::address == packet[5] && 0x62 == packet[1] && this->climate_zone1_ != nullptr) {
-    auto setpoint = parsePacketNumberItem(packet, field_zone1_room_temp_setpoint::varType, field_zone1_room_temp_setpoint::varIndex);
-    ESP_LOGD(TAG, "Updating Climate Zone 1 target temperature from heat pump: %.1f°C", setpoint);
-    this->climate_zone1_->target_temperature = setpoint;
-    this->climate_zone1_->publish_state();
-  }
-  
-  if (field_zone2_room_temp_setpoint::address == packet[5] && 0x62 == packet[1] && this->climate_zone2_ != nullptr) {
-    auto setpoint = parsePacketNumberItem(packet, field_zone2_room_temp_setpoint::varType, field_zone2_room_temp_setpoint::varIndex);
-    ESP_LOGD(TAG, "Updating Climate Zone 2 target temperature from heat pump: %.1f°C", setpoint);
-    this->climate_zone2_->target_temperature = setpoint;
-    this->climate_zone2_->publish_state();
-  }
-
-  if (field_mode_select_zone1::address == packet[5] && 0x62 == packet[1] && this->climate_zone1_ != nullptr) {
-    auto modeString = parsePacketTextItem(packet, field_mode_select_zone1::varType, field_mode_select_zone1::varIndex);
-    climate::ClimateMode mode;
-    if (modeString.find("Cooling") != std::string::npos) {
-      mode = climate::CLIMATE_MODE_COOL;
-      this->isCoolingZone1_ = true;
-    } else if (modeString.find("Heating") != std::string::npos) {
-      mode = climate::CLIMATE_MODE_HEAT;
-      this->isCoolingZone1_ = false;
-    } else {
-      ESP_LOGV(TAG, "Ignoring mode %s", modeString);
+    if (!zone)
       return;
+
+    bool changed = false;
+    auto assign = [&changed](auto &current, auto value) {
+      if (current != value) {
+        current = value;
+        changed = true;
+      }
+    };
+    if (address == field_zone_activity_status::address && zone->zone_activity_action_) {
+      const uint8_t activity = packet[field_zone_activity_status::varIndex];
+      const bool active = activity == 1 || activity == (first ? 2 : 3);
+      assign(zone->action, !active ? climate::CLIMATE_ACTION_IDLE
+                                  : (cooling ? climate::CLIMATE_ACTION_COOLING : climate::CLIMATE_ACTION_HEATING));
     }
-    ESP_LOGD(TAG, "Update Climate Zone 1 mode from heat pump: %s", modeString);
-    this->climate_zone1_->mode = mode;
-    this->climate_zone1_->publish_state();
-  }
-  
-  if (field_mode_select_zone2::address == packet[5] && 0x62 == packet[1] && this->climate_zone2_ != nullptr) {
-    auto modeString = parsePacketTextItem(packet, field_mode_select_zone2::varType, field_mode_select_zone2::varIndex);
-    climate::ClimateMode mode;
-    if (modeString.find("Cooling") != std::string::npos) {
-      mode = climate::CLIMATE_MODE_COOL;
-      this->isCoolingZone2_ = true;
-    } else if (modeString.find("Heating") != std::string::npos) {
-      mode = climate::CLIMATE_MODE_HEAT;
-      this->isCoolingZone2_ = false;
-    } else {
-      ESP_LOGV(TAG, "Ignoring mode %s", modeString);
-      return;
+    if (address == field_mode_select_zone1::address) {
+      const auto mode = packet[first ? field_mode_select_zone1::varIndex : field_mode_select_zone2::varIndex];
+      if (mode <= 4)
+        assign(zone->mode, cooling ? climate::CLIMATE_MODE_COOL : climate::CLIMATE_MODE_HEAT);
+      if (zone->zone_activity_action_ && zone->action != climate::CLIMATE_ACTION_IDLE) {
+        assign(zone->action, cooling ? climate::CLIMATE_ACTION_COOLING : climate::CLIMATE_ACTION_HEATING);
+      } else if (!zone->zone_activity_action_) {
+        const auto operation = packet[field_operating_mode::varIndex];
+        assign(zone->action, operation == 2 ? climate::CLIMATE_ACTION_HEATING :
+                             operation == 3 ? climate::CLIMATE_ACTION_COOLING : climate::CLIMATE_ACTION_IDLE);
+      }
     }
-    ESP_LOGD(TAG, "Update Climate Zone 2 mode from heat pump: %s", modeString);
-    this->climate_zone2_->mode = mode;
-    this->climate_zone2_->publish_state();
-  }
+    if (address == field_zone1_room_temperature::address) {
+      const auto index = first ? field_zone1_room_temperature::varIndex : field_zone2_room_temperature::varIndex;
+      assign(zone->current_temperature, parsePacketNumberItem(packet, field_zone1_room_temperature::varType, index));
+    }
+    if (address == field_zone1_room_temp_setpoint::address) {
+      const auto index = first ? field_zone1_room_temp_setpoint::varIndex : field_zone2_room_temp_setpoint::varIndex;
+      assign(zone->target_temperature, parsePacketNumberItem(packet, field_zone1_room_temp_setpoint::varType, index));
+    }
+    if (changed)
+      zone->publish_state();
+  };
+  update_zone(climate_zone1_, true, isCoolingZone1_);
+  update_zone(climate_zone2_, false, isCoolingZone2_);
 }
 
 void EcodanHeatpump::setRemoteTemperature(float value, uint8_t zone) {
@@ -655,7 +389,7 @@ void EcodanHeatpump::setRemoteTemperature(float value, uint8_t zone) {
     }
   }
   
-  this->queueCommand(sendBuffer);
+  this->sendSerialPacket(sendBuffer);
 }
 
 void EcodanHeatpump::set_climate_zone(EcodanClimate*& zone_member, EcodanClimate* ecodanClimate) {
@@ -709,360 +443,6 @@ void EcodanHeatpump::dump_config() {
   ECODAN_NUMBER_LIST(ECODAN_LOG_NUMBER, )
 }
 
-void EcodanHeatpump::buildEntityList() {
-  entity_list_.clear();
-  
-  ESP_LOGV(TAG, "Building entity list...");
-  
-  // Build list of all configured entities with their addresses
-#define ECODAN_ADD_SENSOR(s) \
-  if (field_##s::address != 0xff && this->s_##s##_ != nullptr) { \
-    bool already_added = false; \
-    for (const auto& entity : entity_list_) { \
-      if (entity.address == field_##s::address) { \
-        already_added = true; \
-        break; \
-      } \
-    } \
-    if (!already_added) { \
-      entity_list_.push_back({field_##s::address, true, "s"}); \
-      ESP_LOGV(TAG, "Added sensor %s at address 0x%02x", #s, field_##s::address); \
-    } \
-  }
-  ECODAN_SENSOR_LIST(ECODAN_ADD_SENSOR, )
-
-#define ECODAN_ADD_TEXT_SENSOR(ts) \
-  if (field_##ts::address != 0xff && this->ts_##ts##_ != nullptr) { \
-    bool already_added = false; \
-    for (const auto& entity : entity_list_) { \
-      if (entity.address == field_##ts::address) { \
-        already_added = true; \
-        break; \
-      } \
-    } \
-    if (!already_added) { \
-      entity_list_.push_back({field_##ts::address, true, "ts"}); \
-      ESP_LOGV(TAG, "Added text sensor %s at address 0x%02x", #ts, field_##ts::address); \
-    } \
-  }
-  ECODAN_TEXT_SENSOR_LIST(ECODAN_ADD_TEXT_SENSOR, )
-
-#define ECODAN_ADD_SWITCH(sw) \
-  if (field_##sw::address != 0xff && this->sw_##sw##_ != nullptr) { \
-    bool already_added = false; \
-    for (const auto& entity : entity_list_) { \
-      if (entity.address == field_##sw::address) { \
-        already_added = true; \
-        break; \
-      } \
-    } \
-    if (!already_added) { \
-      entity_list_.push_back({field_##sw::address, true, "sw"}); \
-      ESP_LOGV(TAG, "Added switch %s at address 0x%02x", #sw, field_##sw::address); \
-    } \
-  }
-  ECODAN_SWITCH_LIST(ECODAN_ADD_SWITCH, )
-
-#define ECODAN_ADD_SELECT(sl) \
-  if (field_##sl::address != 0xff && this->sl_##sl##_ != nullptr) { \
-    bool already_added = false; \
-    for (const auto& entity : entity_list_) { \
-      if (entity.address == field_##sl::address) { \
-        already_added = true; \
-        break; \
-      } \
-    } \
-    if (!already_added) { \
-      entity_list_.push_back({field_##sl::address, true, "sl"}); \
-      ESP_LOGV(TAG, "Added select %s at address 0x%02x", #sl, field_##sl::address); \
-    } \
-  }
-  ECODAN_SELECT_LIST(ECODAN_ADD_SELECT, )
-
-#define ECODAN_ADD_NUMBER(nb) \
-  if (field_##nb::address != 0xff && this->nb_##nb##_ != nullptr) { \
-    bool already_added = false; \
-    for (const auto& entity : entity_list_) { \
-      if (entity.address == field_##nb::address) { \
-        already_added = true; \
-        break; \
-      } \
-    } \
-    if (!already_added) { \
-      entity_list_.push_back({field_##nb::address, true, "nb"}); \
-      ESP_LOGV(TAG, "Added number %s at address 0x%02x", #nb, field_##nb::address); \
-    } \
-  }
-  ECODAN_NUMBER_LIST(ECODAN_ADD_NUMBER, )
-  
-  // Add setpoint and temperature readings for climate entities
-  if (this->climate_zone1_ != nullptr) {
-    addEntityIfNotPresent(field_zone1_room_temp_setpoint::address, "climate", "Zone 1 setpoint reading for climate");
-    addEntityIfNotPresent(field_zone1_room_temperature::address, "climate", "Zone 1 temperature reading for climate");
-    addEntityIfNotPresent(field_mode_select_zone1::address, "climate", "Zone 1 mode reading to set climate mode");
-  }
-  
-  if (this->climate_zone2_ != nullptr) {
-    addEntityIfNotPresent(field_zone2_room_temp_setpoint::address, "climate", "Zone 2 setpoint reading for climate");
-    addEntityIfNotPresent(field_zone2_room_temperature::address, "climate", "Zone 2 temperature reading for climate");
-    addEntityIfNotPresent(field_mode_select_zone2::address, "climate", "Zone 2 mode reading to set climate mode");
-  }
-  
-  // Always add zone activity status for climate actions (if any climate entities are configured)
-  if (this->climate_zone1_ != nullptr || this->climate_zone2_ != nullptr) {
-    if (this->climate_zone1_->zone_activity_action_ || this->climate_zone2_->zone_activity_action_) {
-      addEntityIfNotPresent(field_zone_activity_status::address, "climate", "zone activity status reading for climate actions");
-    }
-    if (!this->climate_zone1_->zone_activity_action_ || !this->climate_zone2_->zone_activity_action_) {
-      addEntityIfNotPresent(field_operating_mode::address, "climate", "Operating mode for climate status");
-    }
-  }
-  
-  ESP_LOGI(TAG, "Built entity list with %d unique addresses", entity_list_.size());
-}
-
-void EcodanHeatpump::processStateMachine() {
-  uint32_t now = millis();
-  
-  // Always check for incoming packets
-  receiveSerialPacket();
-  
-  // Allow other tasks to run (watchdog-friendly)
-  delayMicroseconds(1);
-  
-  static uint32_t last_debug_log = 0;
-  if (now - last_debug_log > STATE_LOG_INTERVAL_MS) {
-    ESP_LOGV(TAG, "State: %d, entities: %d, op_pending: %s", 
-             (int)state_, entity_list_.size(),
-             pending_operation_.is_pending ? "true" : "false");
-    last_debug_log = now;
-  }
-  
-  switch (state_) {
-    case ComponentState::INITIALIZING:
-      handleInitializing();
-      break;
-      
-    case ComponentState::CONNECTED:
-      // Check if we have a pending user command to send first
-      if (pending_operation_.is_pending && pending_operation_.is_user_command) {
-        state_ = ComponentState::SENDING_OPERATION;
-      } else {
-        // Reset entity reading
-        current_entity_index_ = 0;
-        state_ = ComponentState::READING_ENTITIES;
-        ESP_LOGI(TAG, "Starting to read %d entities", entity_list_.size());
-      }
-      break;
-      
-    case ComponentState::READING_ENTITIES:
-      // Check if we have a pending user command that needs priority FIRST
-      if (pending_operation_.is_pending && pending_operation_.is_user_command && !operation_in_progress_) {
-        ESP_LOGV(TAG, "User command pending, interrupting reading cycle");
-        state_ = ComponentState::SENDING_OPERATION;
-      } else {
-        handleReading();
-      }
-      break;
-      
-    case ComponentState::WAITING_FOR_RESPONSE:
-      // This state is no longer used
-      state_ = ComponentState::READING_ENTITIES;
-      break;
-      
-    case ComponentState::SENDING_OPERATION:
-      handleSendingOperation();
-      break;
-      
-    case ComponentState::WAITING_FOR_OPERATION_RESPONSE:
-      handleWaitingForOperationResponse();
-      break;
-      
-    case ComponentState::IDLE:
-      // Check if we have a pending user command to send
-      if (pending_operation_.is_pending && pending_operation_.is_user_command && isInitialized) {
-        state_ = ComponentState::SENDING_OPERATION;
-      } else {
-        // Stay idle until next update cycle
-        ESP_LOGV(TAG, "State machine idle");
-      }
-      break;
-  }
-}
-
-void EcodanHeatpump::handleInitializing() {
-  uint32_t now = millis();
-  
-  if (!isInitialized) {
-    if (now - last_command_time_ > INIT_RETRY_INTERVAL_MS) { // Try every 2 seconds
-      if (init_retry_count_ < MAX_INIT_RETRIES) {
-        ESP_LOGD(TAG, "Initialization attempt %d/%d", init_retry_count_ + 1, MAX_INIT_RETRIES);
-        initialize();
-        init_retry_count_++;
-        last_command_time_ = now;
-      } else {
-        ESP_LOGE(TAG, "Failed to initialize after %d attempts, resetting retry counter", MAX_INIT_RETRIES);
-        // Reset and try again after a longer delay
-        init_retry_count_ = 0;
-        last_command_time_ = now - INIT_RETRY_DELAY_MS;
-      }
-    }
-  } else {
-    ESP_LOGI(TAG, "Initialization successful after %d attempts", init_retry_count_);
-    init_retry_count_ = 0;
-    state_ = ComponentState::CONNECTED;
-  }
-}
-
-void EcodanHeatpump::handleReading() {
-  if (current_entity_index_ >= entity_list_.size()) {
-    // Finished reading all entities
-    ESP_LOGI(TAG, "Finished reading all entities, component ready");
-    last_cycle_complete_time_ = millis();
-    state_ = ComponentState::IDLE;
-    return;
-  }
-  
-  uint32_t now = millis();
-  if (!waiting_for_response_ && !operation_in_progress_ && isTimeToReadNext()) {
-    // Check if there's already a sensor read operation queued
-    if (pending_operation_.is_pending && !pending_operation_.is_user_command) {
-      // Sensor read already queued, send it
-      state_ = ComponentState::SENDING_OPERATION;
-      return;
-    }
-    
-    // Queue new sensor read request
-    uint8_t sendBuffer[PACKET_BUFFER_SIZE];
-    buildSensorReadPacket(sendBuffer, entity_list_[current_entity_index_].address);
-    pending_address_ = entity_list_[current_entity_index_].address;
-    
-    ESP_LOGV(TAG, "Reading entity %d/%d (address 0x%02x)", 
-             current_entity_index_ + 1, entity_list_.size(), pending_address_);
-    
-    queueSensorRead(sendBuffer, pending_address_);
-    waiting_for_response_ = true;
-    last_command_time_ = now;
-    
-    // Immediately transition to sending the operation
-    state_ = ComponentState::SENDING_OPERATION;
-  } else if (waiting_for_response_) {
-    ESP_LOGV(TAG, "Still waiting for response from previous request");
-  } else if (operation_in_progress_) {
-    ESP_LOGV(TAG, "Operation in progress, waiting...");
-  } else {
-    ESP_LOGV(TAG, "Waiting for next read time (last_read: %d, now: %d, delay: %d)", 
-             last_read_time_, now, READOUT_DELAY);
-  }
-}
-
-void EcodanHeatpump::handleSendingOperation() {
-  if (!pending_operation_.is_pending) {
-    state_ = ComponentState::READING_ENTITIES;
-    return;
-  }
-  
-  ESP_LOGV(TAG, "Sending %s", pending_operation_.is_user_command ? "user command" : "sensor read");
-  sendQueuedOperation();
-  state_ = ComponentState::WAITING_FOR_OPERATION_RESPONSE;
-}
-
-void EcodanHeatpump::handleWaitingForOperationResponse() {
-  uint32_t now = millis();
-  
-  // Timeout after configured duration for all responses
-  if (now - last_command_time_ > OPERATION_TIMEOUT_MS) {
-    ESP_LOGV(TAG, "Operation timeout, resuming");
-    operation_in_progress_ = false;
-    
-    // For sensor reads, advance to next entity
-    if (waiting_for_response_) {
-      waiting_for_response_ = false;
-      current_entity_index_++;
-      last_read_time_ = now;
-    }
-    
-    state_ = ComponentState::READING_ENTITIES;
-    return;
-  }
-  
-  // If we received the expected response, resume normal operation
-  if (!operation_in_progress_) {
-    ESP_LOGV(TAG, "Operation completed, resuming");
-    
-    // For sensor reads, the response handling is done in parsePacket
-    // Just make sure we transition back to reading
-    state_ = ComponentState::READING_ENTITIES;
-  }
-}
-
-bool EcodanHeatpump::isTimeToReadNext() {
-  uint32_t now = millis();
-  bool ready = (now - last_read_time_) > READOUT_DELAY;
-
-  return ready;
-}
-
-void EcodanHeatpump::queueCommand(uint8_t *commandBuffer) {
-  if (!isInitialized) {
-    return;
-  }
-  
-  if (pending_operation_.is_pending) {
-    ESP_LOGV(TAG, "Replacing pending operation with new user command");
-  }
-  
-  memcpy(pending_operation_.buffer, commandBuffer, PACKET_BUFFER_SIZE);
-  pending_operation_.is_pending = true;
-  pending_operation_.is_user_command = true;
-  pending_operation_.queued_time = millis();
-  
-  ESP_LOGV(TAG, "User command queued");
-}
-
-void EcodanHeatpump::queueSensorRead(uint8_t *readBuffer, uint8_t address) {
-  if (pending_operation_.is_pending && pending_operation_.is_user_command) {
-    ESP_LOGV(TAG, "User command already queued, sensor read will wait");
-    return; // Give priority to user commands
-  }
-  
-  memcpy(pending_operation_.buffer, readBuffer, PACKET_BUFFER_SIZE);
-  pending_operation_.is_pending = true;
-  pending_operation_.is_user_command = false;
-  pending_operation_.expected_response_address = address;
-  pending_operation_.queued_time = millis();
-  
-  ESP_LOGV(TAG, "Sensor read queued for address 0x%02x", address);
-}
-
-void EcodanHeatpump::sendQueuedOperation() {
-  int i;
-  uint8_t packetLength;
-  uint8_t checkSum;
-  
-  if (!pending_operation_.is_pending) {
-    return;
-  }
-
-  checkSum = calculateCheckSum(pending_operation_.buffer);
-  packetLength = pending_operation_.buffer[4] + 5;
-  pending_operation_.buffer[packetLength] = checkSum;
-  
-  if (pending_operation_.is_user_command) {
-    ESP_LOGV(TAG, "Sending user command");
-  }
-  
-  for (i = 0; i <= packetLength; i++) {
-    write(pending_operation_.buffer[i]);
-  }
-  flush();
-  
-  // Mark operation as sent
-  pending_operation_.is_pending = false;
-  operation_in_progress_ = true;
-  last_command_time_ = millis();
-}
-
 void EcodanHeatpump::encodeRemoteTemperature(uint8_t *buffer, float temperature) {
   // Round temperature to nearest 0.5°C increment
   temperature = round(temperature * 2.0f) / 2.0f;
@@ -1087,32 +467,6 @@ void EcodanHeatpump::encodeRemoteTemperatureZone2(uint8_t *buffer, float tempera
   
   buffer[command_zone2_room_temp::varIndex] = temp1;
   buffer[command_zone2_room_temp::varIndex + 1] = temp2;
-}
-
-void EcodanHeatpump::addEntityIfNotPresent(uint8_t address, const char* type, const std::string& description) {
-  bool already_added = false;
-  for (const auto& entity : entity_list_) {
-    if (entity.address == address) {
-      already_added = true;
-      break;
-    }
-  }
-  if (!already_added) {
-    EntityInfo info = {address, true, type};
-    entity_list_.push_back(info);
-    ESP_LOGD(TAG, "Added %s at address 0x%02x", description.c_str(), address);
-  }
-}
-
-void EcodanHeatpump::buildSensorReadPacket(uint8_t *buffer, uint8_t address) {
-  // Standard sensor read packet template
-  static const uint8_t READ_PACKET_TEMPLATE[PACKET_BUFFER_SIZE] = {
-    0xfc, 0x42, 0x02, 0x7a, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 
-    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
-  };
-  
-  memcpy(buffer, READ_PACKET_TEMPLATE, PACKET_BUFFER_SIZE);
-  buffer[5] = address; // Set the target address
 }
 
 } // namespace ecodan_

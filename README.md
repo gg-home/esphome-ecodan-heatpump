@@ -8,6 +8,7 @@ It is highly inspired by https://github.com/BartGijsbers/CN105Gateway.
 - [Installing](#installing)
   - [If you are experienced with ESPHome](#if-you-are-experienced-with-esphome)
   - [If you are new to ESPHome](#if-you-are-new-to-esphome)
+- [Polling and diagnostics](#polling-and-diagnostics)
 - [Cookbook](#cookbook)
 - [Contributing](#contributing)
 - [Help](#help)
@@ -102,6 +103,51 @@ If you have an USB-to-ESP device, it should be possible to install directly from
 
 <img src="https://github.com/hallonstedt/esphome-ecodan-heatpump/assets/55149768/f15695cd-aaca-4c34-b852-bd0ec2742110" width="800">
 
+## Polling and diagnostics
+
+The ESPHome device handles the CN105 serial link. Home Assistant receives entity updates through the native API. Existing installations can keep their YAML. The component reads each configured status address once on connection and on each regular poll, every 30 seconds by default. Several entities can share one address.
+
+### Optional faster readings
+
+The following example adds two independent options to the standard package. Omit the `diagnostics` line to skip the extra entities or omit the `priority_polling` block to keep all readings on the usual schedule.
+
+```yaml
+packages:
+  ecodan-heatpump: github://gg-home/esphome-ecodan-heatpump/heatpump.yaml@future-climate-2zone
+  diagnostics: github://gg-home/esphome-ecodan-heatpump/runtime-diagnostics.yaml@future-climate-2zone
+
+ecodan:
+  update_interval: 30s
+  priority_polling:
+    fast_interval: 5s
+    slow_interval: 5min
+```
+
+With priority polling enabled, the device schedules only the addresses used by configured entities.
+
+| Readings | Default schedule with priority polling |
+| --- | --- |
+| Defrost, DHW phase, water temperatures and operating mode | Every 5 seconds, minimum interval 3 seconds |
+| Runtime and yesterday’s energy totals | Every 5 minutes, minimum interval 30 seconds |
+| DIP switches | After connection, with retries on the slow schedule until successful |
+| Other readings | Every `update_interval` |
+
+Faster readings increase serial traffic. A poll can run later if the FTC is busy or a command needs a readback. Repeated polls for the same address are combined while pending.
+
+### Commands and connection loss
+
+- The device processes one transaction at a time. The queue holds up to eight commands including the active write. A mode and target change must fit together. A failed mode change cancels its paired target. A newer unsent temperature can replace a consecutive pending change to the same field.
+- Switches, selectors, numbers and thermostats report the state returned by the FTC. A matching readback confirms writes with a known status field. If the acknowledgement is lost, the device checks the actual value before resending, with up to three SET attempts. After a successful acknowledgement it only retries the readback.
+- Raw packets, remote room temperature and `force_dhw` use acknowledgement only. These commands are sent once. The existing `force_dhw` switch reports the DHW running phase, which can differ from a boost request.
+- A sustained loss of replies clears queued commands. While disconnected the device rejects new writes and retries connection with increasing delays up to 30 seconds. A full queue or a failed command produces a warning.
+- On disconnection or after two consecutive misses for a critical address, affected numeric sensors report `NaN` and text sensors report `unknown`. Control entities retain their last reported values. Automations that rely on these readings should check freshness.
+
+### Reading the diagnostics
+
+The optional [diagnostics package](runtime-diagnostics.yaml) expects the component ID `ecodan_instance`, as used by [heatpump.yaml](heatpump.yaml). **FTC connected** tracks the serial session. **FTC critical readings fresh** also requires a valid reading from each configured fast address. Both indicators work with regular polling.
+
+Use the response age, response time, queue depth, timeout and error counts to diagnose delays. Counters start at zero on boot. Verified commands count matching readbacks only. The package also reports free heap, largest free block, longest loop time and reset reason. To inspect validated status packets temporarily, use the `VERY_VERBOSE` logger level and keep UART logging disabled with `baud_rate: 0`.
+
 ## Cookbook
 ### Set room temperature from a remote sensor
 *Note that this didn't work for me, I have an external Mitsubishi control panel connected. Maybe it only works when there's no external panel connected.*
@@ -123,7 +169,7 @@ sensor:
       name: "Lounge temperature"
       on_value:
         then:
-          - lambda: 'id(ecodan_instance).set_remote_temperature(x);'
+          - lambda: 'id(ecodan_instance).setRemoteTemperature(x);'
 
   # Or you could use a HomeAssistant sensor
   - platform: homeassistant
@@ -131,7 +177,7 @@ sensor:
     entity_id: sensor.temperature_sensor
     on_value:
       then:
-        - lambda: 'id(ecodan_instance).set_remote_temperature(x);'
+        - lambda: 'id(ecodan_instance).setRemoteTemperature(x);'
 ```
 
 Alternatively you could define a [service](https://www.esphome.io/components/api.html#user-defined-services) that HomeAssistant can call:
@@ -143,16 +189,26 @@ api:
       variables:
         temperature: float
       then:
-        - lambda: 'id(ecodan_instance).set_remote_temperature(temperature);'
+        - lambda: 'id(ecodan_instance).setRemoteTemperature(temperature);'
 
     - service: use_internal_temperature
       then:
-        - lambda: 'id(ecodan_instance).set_remote_temperature(0);'
+        - lambda: 'id(ecodan_instance).setRemoteTemperature(0);'
 ```
 
 Inspired by https://github.com/geoffdavis/esphome-mitsubishiheatpump#remote-temperature.
 
 ## Contributing
+
+Run the deterministic transport tests from the repository root with a C++17 compiler. The Linux integration test also needs ESPHome and its host build dependencies. It compiles the local component and uses a pseudo-terminal to simulate the FTC. Neither test contacts a heat pump.
+
+```sh
+g++ -std=c++17 -Wall -Wextra -Werror -pedantic -Icomponents/ecodan \
+  components/ecodan/runtime.cpp tests/runtime_test.cpp -o /tmp/ecodan-runtime-test
+/tmp/ecodan-runtime-test
+python3 tests/test_host.py
+```
+
 Let me know if there is anything you are missing or if you have improvement ideas.
 
 ## Help

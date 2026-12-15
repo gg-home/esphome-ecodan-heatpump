@@ -1,0 +1,93 @@
+# Optional package for heatpump.yaml and other configurations using ecodan_instance.
+debug:
+  update_interval: 30s
+
+binary_sensor:
+  - platform: template
+    name: "FTC connected"
+    id: ecodan_link_connected
+    device_class: connectivity
+    entity_category: diagnostic
+  - platform: template
+    name: "FTC critical readings fresh"
+    id: ecodan_readings_fresh
+    entity_category: diagnostic
+
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          const auto &link = id(ecodan_instance).runtime();
+          id(ecodan_link_connected).publish_state(link.connected());
+          id(ecodan_readings_fresh).publish_state(link.critical_data_fresh());
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "Reset reason"
+      entity_category: diagnostic
+
+sensor:
+  - platform: debug
+    free:
+      name: "Heap free"
+      entity_category: diagnostic
+    block:
+      name: "Largest free heap block"
+      entity_category: diagnostic
+    loop_time:
+      name: "Longest loop time"
+      entity_category: diagnostic
+
+  - platform: template
+    name: "FTC last response age"
+    unit_of_measurement: s
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: |-
+      const auto last = id(ecodan_instance).runtime().diagnostics().last_response_ms;
+      if (!last) return {};
+      return static_cast<uint32_t>(millis() - last) / 1000.0f;
+
+  - platform: template
+    name: "FTC last response time"
+    unit_of_measurement: ms
+    entity_category: diagnostic
+    update_interval: 30s
+    lambda: return id(ecodan_instance).runtime().diagnostics().response_time_ms;
+
+  - platform: template
+    name: "FTC checksum errors"
+    entity_category: diagnostic
+    lambda: return id(ecodan_instance).runtime().diagnostics().checksum_errors;
+
+  - platform: template
+    name: "FTC framing errors"
+    entity_category: diagnostic
+    lambda: return id(ecodan_instance).runtime().diagnostics().framing_errors;
+
+  - platform: template
+    name: "FTC response timeouts"
+    entity_category: diagnostic
+    lambda: return id(ecodan_instance).runtime().diagnostics().timeouts;
+
+  - platform: template
+    name: "FTC reconnections"
+    entity_category: diagnostic
+    lambda: return id(ecodan_instance).runtime().diagnostics().reconnects;
+
+  - platform: template
+    name: "FTC queued commands"
+    entity_category: diagnostic
+    update_interval: 5s
+    lambda: return id(ecodan_instance).runtime().queue_depth();
+
+  - platform: template
+    name: "FTC failed commands"
+    entity_category: diagnostic
+    lambda: return id(ecodan_instance).runtime().diagnostics().failed_commands;
+
+  - platform: template
+    name: "FTC verified commands"
+    entity_category: diagnostic
+    lambda: return id(ecodan_instance).runtime().diagnostics().verified_commands;
