@@ -1,6 +1,7 @@
 external_components:
   - source: github://gg-home/esphome-ecodan-heatpump@future-climate-2zone
     components: [ ecodan ]
+    refresh: 0s
 
 logger:
   baud_rate: 0
