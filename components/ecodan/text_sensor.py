@@ -21,6 +21,42 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional("date_energy_cons"): text_sensor.text_sensor_schema(text_sensor.TextSensor),
         cv.Optional("date_energy_prod"): text_sensor.text_sensor_schema(text_sensor.TextSensor),
         cv.Optional("dhw_running_mode"): text_sensor.text_sensor_schema(text_sensor.TextSensor),
+        # Dip switch states (0x11), rendered as 8-bit strings SW-n-8..SW-n-1
+        cv.Optional("dip_switch_1"): text_sensor.text_sensor_schema(
+            text_sensor.TextSensor,
+            icon="mdi:toggle-switch-variant",
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional("dip_switch_2"): text_sensor.text_sensor_schema(
+            text_sensor.TextSensor,
+            icon="mdi:toggle-switch-variant",
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional("dip_switch_3"): text_sensor.text_sensor_schema(
+            text_sensor.TextSensor,
+            icon="mdi:toggle-switch-variant",
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional("dip_switch_4"): text_sensor.text_sensor_schema(
+            text_sensor.TextSensor,
+            icon="mdi:toggle-switch-variant",
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional("dip_switch_5"): text_sensor.text_sensor_schema(
+            text_sensor.TextSensor,
+            icon="mdi:toggle-switch-variant",
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional("dip_switch_6"): text_sensor.text_sensor_schema(
+            text_sensor.TextSensor,
+            icon="mdi:toggle-switch-variant",
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional("dip_switch_7"): text_sensor.text_sensor_schema(
+            text_sensor.TextSensor,
+            icon="mdi:toggle-switch-variant",
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
     }
 ).extend(cv.COMPONENT_SCHEMA)
 

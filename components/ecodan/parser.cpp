@@ -162,6 +162,17 @@ static string parseDate(uint8_t *packet, uint8_t index) {
   return textStr;
 }
 
+// Dip switch byte (0x11), rendered as an 8-character bit string SW-n-8..SW-n-1
+// (0 = off, 1 = on), matching the switch notation used in the FTC protocol docs.
+static string parseDipSwitch(uint8_t *packet, uint8_t index) {
+  char textStr[9];
+  for (int bit = 7; bit >= 0; bit--) {
+    textStr[7 - bit] = ((packet[index] >> bit) & 1) ? '1' : '0';
+  }
+  textStr[8] = '\0';
+  return textStr;
+}
+
 static string parseOnOffText(uint8_t *packet, uint8_t index) {
   switch (packet[index]) {
   case 0:
@@ -243,6 +254,8 @@ string parsePacketTextItem(uint8_t *packet, varTypeEnum varType, uint8_t index) 
     return parseHeatStage(packet, index);
   case VarType_DHW_RUNNING_MODE:
     return parseDHWRunningMode(packet, index);
+  case VarType_DIP_SWITCH:
+    return parseDipSwitch(packet, index);
   default:
     return "";
   }

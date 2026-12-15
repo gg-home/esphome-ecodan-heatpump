@@ -70,6 +70,22 @@ text_sensor:
       name: Holiday mode
     dhw_running_mode:
       name: DHW running mode
+    # Dip switch states read from the FTC (protocol address 0x11),
+    # rendered as 8-bit strings SW-n-8..SW-n-1 (0 = off, 1 = on)
+    dip_switch_1:
+      name: Dip switch 1
+    dip_switch_2:
+      name: Dip switch 2
+    dip_switch_3:
+      name: Dip switch 3
+    dip_switch_4:
+      name: Dip switch 4
+    dip_switch_5:
+      name: Dip switch 5
+    dip_switch_6:
+      name: Dip switch 6
+    dip_switch_7:
+      name: Dip switch 7
 
 sensor:
   - platform: uptime

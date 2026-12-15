@@ -29,6 +29,7 @@ enum varTypeEnum {
   VarType_HEAT_STAGE,
   VarType_TOTAL_ENERGY,
   VarType_DHW_RUNNING_MODE,  // 0=Off, 1=Heat Pump Phase, 2=Heater Phase
+  VarType_DIP_SWITCH,        // 8-position DIP switch byte, rendered as bit string SW-8..SW-1
 };
 
 namespace fields {
@@ -93,6 +94,17 @@ DEFINE_FIELD(hot_water_timer, 0x28, 9, VarType_ON_OFF);
 DEFINE_FIELD(date_energy_cons, 0xA1, 6, VarType_DATE);
 DEFINE_FIELD(date_energy_prod, 0xA2, 6, VarType_DATE);
 DEFINE_FIELD(holiday_mode, 0x28, 9, VarType_ON_OFF);
+
+// Dip switches (0x11): the FTC reports up to seven 8-position DIP switches,
+// one byte per switch at every second payload byte. FTC6 documents six
+// switches; byte 7 is read defensively. Rendered as e.g. "00000010" (SW-n-8..SW-n-1).
+DEFINE_FIELD(dip_switch_1, 0x11, 6, VarType_DIP_SWITCH);
+DEFINE_FIELD(dip_switch_2, 0x11, 8, VarType_DIP_SWITCH);
+DEFINE_FIELD(dip_switch_3, 0x11, 10, VarType_DIP_SWITCH);
+DEFINE_FIELD(dip_switch_4, 0x11, 12, VarType_DIP_SWITCH);
+DEFINE_FIELD(dip_switch_5, 0x11, 14, VarType_DIP_SWITCH);
+DEFINE_FIELD(dip_switch_6, 0x11, 16, VarType_DIP_SWITCH);
+DEFINE_FIELD(dip_switch_7, 0x11, 18, VarType_DIP_SWITCH);
 
 // Boolean fields
 DEFINE_FIELD(power_state, 0x26, 8, VarType_ON_OFF);
