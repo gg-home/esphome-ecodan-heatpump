@@ -20,12 +20,16 @@ def frame(kind, payload):
 
 
 def exercise(master, device):
-    states = {address: bytearray([address] + [0] * 15) for address in (2, 3, 9, 11, 0x26, 0x28)}
+    states = {address: bytearray([address] + [0] * 15) for address in (2, 3, 9, 11, 0x0F, 0x15, 0x26, 0x28)}
     states[9][1:3] = (2000).to_bytes(2, "big")
+    states[0x0F][1:4] = (3150).to_bytes(2, "big") + bytes([130])
+    states[0x15][1:3] = bytes([1, 31])
+    states[0x15][6] = 1
+    fan_requests = 0
     writes = []
     waiting_for = None
     data = bytearray()
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 20
     while device.poll() is None:
         assert time.monotonic() < deadline, "Device failed to complete all readbacks"
         if not select.select([master], [], [], 0.1)[0]:
@@ -42,7 +46,20 @@ def exercise(master, device):
         elif kind == 0x42:
             if payload[0] == waiting_for:
                 waiting_for = None
-            response = frame(0x62, states[payload[0]])
+            if payload[0] == 0xA3:
+                assert payload == bytes([0xA3, 0, 19]) + bytes(13)
+                fan_requests += 1
+                # First request starts the outdoor fetch. Only the next one has data.
+                status = 0 if fan_requests == 1 else 2
+                result = bytes([0xA3, 0, 19, status]) + (850).to_bytes(2, "little")
+                response = frame(0x62, result + bytes(10))
+                if status:
+                    # Next scan has an open THW10 probe, pump level 1 and valve OFF.
+                    states[0x0F][3] = 0
+                    states[0x15][2] = 52
+                    states[0x15][6] = 0
+            else:
+                response = frame(0x62, states[payload[0]])
         else:
             assert kind == 0x41 and waiting_for is None
             key = tuple(payload[:2])
@@ -74,6 +91,7 @@ def exercise(master, device):
         os.write(master, response[4:])
 
     assert device.returncode == 0, device.returncode
+    assert fan_requests == 2
     assert writes == [
         (0x32, 8), (0x32, 0x80), (0x34, 0x88), (0x34, 0xA0),
         (0x32, 8), (0x32, 0x80),

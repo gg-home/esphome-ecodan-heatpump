@@ -57,7 +57,7 @@ class Runtime {
   bool pending_target(uint8_t zone) const;
 
  private:
-  enum class Waiting { NONE, CONNECT, POLL, ZONE1_TARGET, WRITE, READBACK };
+  enum class Waiting { NONE, CONNECT, POLL, FAN, ZONE1_TARGET, WRITE, READBACK };
   struct Poll {
     uint8_t address;
     bool due{false};
@@ -111,6 +111,11 @@ class Runtime {
   uint32_t last_slow_{0};
   uint8_t stale_mask_{0};
   bool polls_pending_{false};
+
+  // Service code 19 is a low-priority outdoor unit fetch, separate from scans.
+  uint32_t last_fan_ms_{0};
+  uint8_t fan_attempts_{0};
+  bool fan_enabled_{false};
 };
 
 }  // namespace ecodan_

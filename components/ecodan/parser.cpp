@@ -1,5 +1,7 @@
 #include "parser.h"
 
+#include <cmath>
+
 using std::string;
 
 namespace ecodan {
@@ -40,6 +42,27 @@ static float parse2ByteHexValue(uint8_t *packet, uint8_t index) {
 
 float parsePacketNumberItem(uint8_t *packet, varTypeEnum varType, uint8_t index) {
   switch (varType) {
+  case VarType_MIXING_TANK_TEMPERATURE: {
+    // The byte following the THW10 word is the thermistor A/D reading.
+    const uint8_t ad = packet[index + 2];
+    return ad <= 2 || ad >= 238 ? NAN : parseTemperature(packet, index);
+  }
+  case VarType_PUMP_SPEED:
+    // The primary pump reports PWM duty. Only the discrete levels are known.
+    switch (packet[index]) {
+      case 100: return 0;
+      case 52: return 1;
+      case 41: return 2;
+      case 31: return 3;
+      case 20: return 4;
+      case 0: return 5;
+      default: return NAN;
+    }
+  case VarType_FAN_RPM: {
+    // Outdoor unit service values are signed little-endian words.
+    const int16_t rpm = static_cast<int16_t>(packet[index] | (packet[index + 1] << 8));
+    return rpm < 0 ? NAN : rpm;
+  }
   case VarType_TEMPERATURE:
     return parseTemperature(packet, index);
     break;
@@ -187,7 +210,7 @@ static string parseOnOffText(uint8_t *packet, uint8_t index) {
 // DHW heat source (0x05 payload byte 6 / packet index 11)
 // Values per FTC6 protocol: 0=Heat Pump, 1=Immersion Heater, 2=Booster Heater,
 // 3=Immersion + Booster, 4=External Boiler
-static string parseDHWHeatSource(uint8_t *packet, uint8_t index) {
+[[maybe_unused]] static string parseDHWHeatSource(uint8_t *packet, uint8_t index) {
   switch (packet[index]) {
   case 0:
     return "Heat Pump";

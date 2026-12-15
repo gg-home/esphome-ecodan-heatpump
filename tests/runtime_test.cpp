@@ -1,6 +1,8 @@
 #include "runtime.h"
+#include "parser.h"
 
 #include <cassert>
+#include <cmath>
 #include <cstring>
 #include <iostream>
 #include <map>
@@ -323,7 +325,137 @@ void polling(bool priority) {
   assert(l.rt.diagnostics().timeouts == 0);
 }
 
+void telemetry_values() {
+  using namespace ecodan::fields;
+  using ecodan::parser::parsePacketNumberItem;
+  auto packet = response(0x62, 0x15);
+  for (auto [pwm, level] : std::map<int, int>{{100, 0}, {52, 1}, {41, 2}, {31, 3}, {20, 4}, {0, 5}}) {
+    packet[7] = pwm;
+    assert(parsePacketNumberItem(packet.data(), field_pump_speed::varType, field_pump_speed::varIndex) == level);
+  }
+  packet[7] = 87;
+  assert(std::isnan(parsePacketNumberItem(packet.data(), field_pump_speed::varType, field_pump_speed::varIndex)));
+
+  packet = response(0x62, 0x0f);
+  packet[6] = 0x0c;
+  packet[7] = 0x4e;
+  for (int ad : {0, 2, 3, 237, 238, 255}) {
+    packet[8] = ad;
+    float tank = parsePacketNumberItem(packet.data(), field_mixing_tank_temperature::varType,
+                                       field_mixing_tank_temperature::varIndex);
+    assert(ad <= 2 || ad >= 238 ? std::isnan(tank) : tank == 31.5f);
+  }
+
+  packet = response(0x62, 0xa3);
+  auto fan = [&]() { return parsePacketNumberItem(packet.data(), field_fan_speed::varType, field_fan_speed::varIndex); };
+  assert(fan() == 0);
+  packet[9] = 0x52;
+  packet[10] = 3;
+  assert(fan() == 850);
+  packet[9] = packet[10] = 0xff;
+  assert(std::isnan(fan()));
+}
+
+Bytes fan_response(uint8_t status, uint16_t code = 19) {
+  auto packet = response(0x62, 0xa3);
+  packet[6] = code >> 8;
+  packet[7] = code & 0xff;
+  packet[8] = status;
+  packet.back() = 0;
+  packet.back() = checksum(packet);
+  return packet;
+}
+
+void telemetry_freshness() {
+  Link l;
+  l.rt.add_address(2);
+  l.rt.add_address(0x0f);
+  l.rt.add_address(0x15);
+  l.connect();
+  for (int scan = 0; scan < 3; ++scan) {
+    l.rt.request_cycle();
+    l.send(0x42, 2);
+    l.reply(2);
+    for (auto address : {0x0f, 0x15}) {
+      l.send(0x42, address);
+      if (scan)
+        l.timeout();
+      else
+        l.reply(address);
+    }
+    assert(l.rt.critical_data_fresh());
+    if (scan < 2)
+      assert(!l.rt.take_stale_address());
+  }
+  assert(l.rt.take_stale_address() == 0x0f);
+  assert(l.rt.take_stale_address() == 0x15);
+  assert(!l.rt.take_stale_address());
+  assert(!l.rt.next_frame(l.now));  // No fan service GET unless configured.
+}
+
+void service_polling() {
+  Link l;
+  l.rt.add_address(0xa3);
+  l.rt.add_address(0x15);
+  l.rt.add_address(0x15);  // Pump and valve share a single request.
+  l.now = UINT32_MAX - 2000;
+  l.connect();
+  l.send(0x42, 0x15);
+  l.reply(0x15);
+  const auto start = l.now;
+  auto request = l.send(0x42, 0xa3);
+  assert(request[6] == 0 && request[7] == 19);
+  assert(!l.feed(fan_response(1, 0x113)));  // Wrong service despite matching low byte.
+  assert(!l.feed(fan_response(0, 0)));      // Pending without code echo.
+  l.now += 999;
+  assert(!l.rt.next_frame(l.now));
+  ++l.now;
+  l.send(0x42, 0xa3);
+  assert(l.feed(fan_response(1)));
+  l.rt.request_cycle();
+  l.now += 100;
+  l.send(0x42, 0x15);
+  l.reply(0x15);
+  l.now = start + 120999;
+  assert(!l.rt.next_frame(l.now));
+  ++l.now;
+  l.send(0x42, 0xa3);
+  assert(!l.feed(fan_response(0)));
+
+  // An outdoor fetch must let a target change and its readback through.
+  auto cmd = room(2200);
+  assert(l.rt.enqueue(&cmd));
+  l.now += 100;
+  l.send(0x41, 0x32);
+  l.ack();
+  l.send(0x42, 9);
+  l.reply(9, 6, 2200);
+  l.now = start + 122000;
+  l.send(0x42, 0xa3);
+  assert(l.feed(fan_response(2)));
+  l.now += 120000;
+  for (int attempt = 0; attempt < 10; ++attempt) {
+    l.send(0x42, 0xa3);
+    assert(!l.feed(fan_response(0)));
+    l.now += 1000;
+  }
+  assert(!l.rt.next_frame(l.now));
+  assert(l.rt.take_stale_address() == 0xa3 && l.rt.critical_data_fresh());
+  l.now += 120000;
+  l.send(0x42, 0xa3);
+  assert(!l.feed(fan_response(7)));
+  l.now += 1000;
+  assert(!l.rt.next_frame(l.now));
+  l.now += 120000;
+  l.send(0x42, 0xa3);
+  l.timeout();
+  assert(l.rt.connected() && !l.rt.next_frame(l.now));
+}
+
 int main() {
+  telemetry_values();
+  telemetry_freshness();
+  service_polling();
   framing();
   queued_writes();
   bounded_queue();

@@ -30,6 +30,9 @@ enum varTypeEnum {
   VarType_TOTAL_ENERGY,
   VarType_DHW_RUNNING_MODE,  // 0=Off, 1=Heat Pump Phase, 2=Heater Phase
   VarType_DIP_SWITCH,        // 8-position DIP switch byte, rendered as bit string SW-8..SW-1
+  VarType_MIXING_TANK_TEMPERATURE,
+  VarType_PUMP_SPEED,
+  VarType_FAN_RPM,
 };
 
 namespace fields {
@@ -41,7 +44,13 @@ namespace fields {
     static constexpr varTypeEnum varType = d_varType; \
   }
 
-// ── EXISTING FIELDS (unchanged) ───────────────────────────────────────────────
+// Full frame offsets include the five-byte CN105 header.
+DEFINE_FIELD(mixing_tank_temperature, 0x0F, 6, VarType_MIXING_TANK_TEMPERATURE);
+DEFINE_FIELD(pump_speed, 0x15, 7, VarType_PUMP_SPEED);
+DEFINE_FIELD(three_way_valve, 0x15, 11, VarType_ON_OFF);
+DEFINE_FIELD(fan_speed, 0xA3, 9, VarType_FAN_RPM);
+constexpr uint16_t FAN_SERVICE_CODE = 19;
+
 // Numeric fields
 DEFINE_FIELD(error_code, 0x03, 7, VarType_2BYTEHEXVALUE);
 DEFINE_FIELD(frequency, 0x04, 6, VarType_DECVALUE);

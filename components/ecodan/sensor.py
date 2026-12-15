@@ -16,6 +16,7 @@ from esphome.const import (
     UNIT_HOUR,
     UNIT_KILOWATT,
     UNIT_KILOWATT_HOURS,
+    UNIT_REVOLUTIONS_PER_MINUTE,
 )
 from . import ECODAN, CONF_ECODAN_ID
 
@@ -27,6 +28,24 @@ CONFIG_SCHEMA = cv.Schema(
         cv.Optional("error_code"): sensor.sensor_schema(
             icon="mdi:alert",
             entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
+        cv.Optional("fan_speed"): sensor.sensor_schema(
+            unit_of_measurement=UNIT_REVOLUTIONS_PER_MINUTE,
+            icon="mdi:fan",
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional("mixing_tank_temperature"): sensor.sensor_schema(
+            unit_of_measurement=UNIT_CELSIUS,
+            icon="mdi:coolant-temperature",
+            accuracy_decimals=1,
+            device_class=DEVICE_CLASS_TEMPERATURE,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
+        cv.Optional("pump_speed"): sensor.sensor_schema(
+            icon="mdi:pump",
+            accuracy_decimals=0,
+            state_class=STATE_CLASS_MEASUREMENT,
         ),
         cv.Optional("frequency"): sensor.sensor_schema(
             unit_of_measurement=UNIT_HERTZ,
