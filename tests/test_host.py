@@ -20,11 +20,12 @@ def frame(kind, payload):
 
 
 def exercise(master, device):
-    states = {address: bytearray([address] + [0] * 15) for address in (2, 3, 9, 11, 0x0F, 0x15, 0x26, 0x28)}
+    states = {address: bytearray([address] + [0] * 15) for address in (1, 2, 3, 4, 7, 9, 11, 0x0F, 0x15, 0x26, 0x28)}
     states[9][1:3] = (2000).to_bytes(2, "big")
     states[0x0F][1:4] = (3150).to_bytes(2, "big") + bytes([130])
     states[0x15][1:3] = bytes([1, 31])
     states[0x15][6] = 1
+    clock_requests = 0
     fan_requests = 0
     writes = []
     waiting_for = None
@@ -46,6 +47,9 @@ def exercise(master, device):
         elif kind == 0x42:
             if payload[0] == waiting_for:
                 waiting_for = None
+            if payload[0] == 1:
+                clock_requests += 1
+                states[1][1:7] = bytes([26, 12, 15, 11, 12, clock_requests])
             if payload[0] == 0xA3:
                 assert payload == bytes([0xA3, 0, 19]) + bytes(13)
                 fan_requests += 1
@@ -91,6 +95,7 @@ def exercise(master, device):
         os.write(master, response[4:])
 
     assert device.returncode == 0, device.returncode
+    assert clock_requests == 1
     assert fan_requests == 2
     assert writes == [
         (0x32, 8), (0x32, 0x80), (0x34, 0x88), (0x34, 0xA0),

@@ -51,6 +51,21 @@ number:
 
 sensor:
   - platform: ecodan
+    frequency:
+      name: Stable frequency
+      id: stable_value
+    output_power:
+      name: Forced readings
+      id: forced_value
+      force_update: true
+    input_power:
+      name: Filtered readings
+      id: filtered_value
+      filters:
+        - sliding_window_moving_average:
+            window_size: 2
+            send_every: 2
+            send_first_at: 2
     fan_speed:
       name: Fan speed
       id: test_fan
@@ -69,13 +84,28 @@ binary_sensor:
 
 text_sensor:
   - platform: ecodan
+    date_time:
+      name: Clock
+      id: ftc_clock
     defrost:
       name: Defrost
+      id: defrost_state
 
 interval:
   - interval: 100ms
     then:
       - lambda: |-
+          // Observe the actual ESPHome callbacks without installing YAML triggers.
+          static unsigned stable = 0, forced = 0, modes = 0, targets = 0, defrost = 0;
+          static bool observing = false;
+          if (!observing) {
+            observing = true;
+            id(stable_value).add_on_state_callback([](float) { ++stable; });
+            id(forced_value).add_on_state_callback([](float) { ++forced; });
+            id(legacy_mode).add_on_state_callback([](size_t) { ++modes; });
+            id(second_target).add_on_state_callback([](float) { ++targets; });
+            id(defrost_state).add_on_state_callback([](const std::string &) { ++defrost; });
+          }
           static bool sent = false;
           auto &zone = *id(thermostat);
           if (!sent && zone.target_temperature == 20 && zone.mode == climate::CLIMATE_MODE_HEAT) {
@@ -116,6 +146,9 @@ interval:
             id(hp).update();
           }
           if (check_update && id(test_valve).has_state() && !id(test_valve).state &&
-              id(test_pump).state == 1 && std::isnan(id(test_tank).state)) {
+              id(test_pump).state == 1 && std::isnan(id(test_tank).state) && forced >= 2) {
+            if (stable != 1 || defrost != 1 || modes != 3 || targets != 2 ||
+                !id(filtered_value).has_state() || !id(ftc_clock).has_state())
+              std::exit(7);
             std::exit(0);
           }

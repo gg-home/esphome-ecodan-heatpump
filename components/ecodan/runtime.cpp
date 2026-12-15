@@ -115,7 +115,13 @@ void Runtime::update_due(uint32_t now) {
   }
 }
 
-uint8_t Runtime::select_poll() {
+bool Runtime::skip_clock(const Poll &poll, uint32_t now) const {
+  // Always read on connection and retry unanswered reads on the next scan.
+  return poll.address == field_date_time::address && poll.fresh &&
+         (clock_interval_ == UINT32_MAX || now - last_clock_ < clock_interval_);
+}
+
+uint8_t Runtime::select_poll(uint32_t now) {
   if (!polls_pending_)
     return 0;
   // Give each priority its own cursor so a new fast cycle cannot restart
@@ -127,6 +133,8 @@ uint8_t Runtime::select_poll() {
       cursor = (cursor + 1) % polls_.size();
       if (poll.due && (!pass || critical_bit(poll.address))) {
         poll.due = false;
+        if (skip_clock(poll, now))
+          continue;
         return poll.address;
       }
     }
@@ -140,6 +148,8 @@ void Runtime::record_poll(uint8_t address, bool success) {
     if (poll.address != address)
       continue;
     if (success) {
+      if (address == field_date_time::address)
+        last_clock_ = sent_at_;
       poll.misses = 0;
       poll.fresh = true;
       stale_mask_ &= ~stale_bit(address);
@@ -281,7 +291,10 @@ void Runtime::timeout(uint32_t now) {
     record_poll(address_, false);
   // Allow unsupported individual addresses. A whole silent scan (at least
   // three requests) means the session can no longer be trusted.
-  const size_t scan_size = polls_.size() - (fan_enabled_ ? 1 : 0);
+  size_t scan_size = 0;
+  for (const auto &poll : polls_)
+    if (poll.address != field_fan_speed::address && !skip_clock(poll, now))
+      ++scan_size;
   if (++consecutive_timeouts_ >= std::max<size_t>(3, scan_size)) {
     disconnected(now);
     return;
@@ -339,7 +352,7 @@ const uint8_t *Runtime::next_frame(uint32_t now) {
 
   if (!count_ || yield_to_poll_) {
     yield_to_poll_ = false;
-    const auto address = select_poll();
+    const auto address = select_poll(now);
     if (address) {
       sent_at_ = now;
       return read_request(address, Waiting::POLL);

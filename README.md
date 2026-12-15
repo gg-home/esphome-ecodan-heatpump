@@ -125,6 +125,21 @@ The decoding follows the [gekkekoe implementation](https://github.com/gekkekoe/e
 
 The ESPHome device handles the CN105 serial link. Home Assistant receives entity updates through the native API. Existing installations can keep their YAML. Regular status reads run on connection and every 30 seconds by default. Fan speed uses its own service schedule. Several entities can share one address.
 
+### State updates and clock activity
+
+The component publishes the first reading and each change immediately. Unchanged numeric sensors refresh on the first new sample after five minutes. Repeated unknown values count as unchanged. Text sensors, numbers, selectors and switches skip duplicate states. ESPHome still receives every sample for numeric sensors with `force_update: true`, and for entities with YAML filters or value triggers. Binary sensors use ESPHome’s own filtering and duplicate detection. Command verification continues on every readback.
+
+**Current date⁄time** is a snapshot of the FTC clock. Reading it every few seconds creates a new Home Assistant Activity entry each time. The default is one successful read after connecting, then a refresh on the first regular scan after an hour. This setting leaves the other readings and Home Assistant time synchronization alone.
+
+To stop recurring clock entries, add this setting to the existing ESPHome `ecodan` block.
+
+```yaml
+ecodan:
+  clock_update_interval: never
+```
+
+With `never`, the snapshot stays at the connection time until the next successful reconnect. Set `clock_update_interval: 1h` for the default or `1s` to sample on each normal scan of at least one second. A YAML filter or value trigger attached to `date_time` takes precedence and keeps the normal scan cadence. To keep frequent readings but hide the clock in Activity, [exclude its entity in Home Assistant’s logbook configuration](https://www.home-assistant.io/integrations/logbook/#configure-filter).
+
 ### Optional faster readings
 
 The following example adds two independent options to the standard package. Omit the `diagnostics` line to skip the extra entities or omit the `priority_polling` block to keep all readings on the usual schedule.
@@ -149,6 +164,7 @@ With priority polling enabled, the device schedules only the addresses used by c
 | Runtime and yesterday’s energy totals | Every 5 minutes, minimum interval 30 seconds |
 | DIP switches | After connection, with retries on the slow schedule until successful |
 | Fan speed | About every 2 minutes, when the bus is idle |
+| FTC clock | On connection and about once an hour, controlled by `clock_update_interval` |
 | Other readings | Every `update_interval` |
 
 Faster readings increase serial traffic. A poll can run later if the FTC is busy or a command needs a readback. Repeated polls for the same address are combined while pending.

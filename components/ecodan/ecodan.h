@@ -20,6 +20,7 @@
 #include "parser.h"
 #include <string>
 #include "runtime.h"
+#include "publication.h"
 
 namespace esphome {
 namespace ecodan_ {
@@ -148,11 +149,11 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
 #endif
 
     // Sensor setters
-#define ECODAN_SET_SENSOR(s) \
+#define ECODAN_SET_SENSOR(s, every) \
     void set_##s(sensor::Sensor* sensor) { s_##s##_ = sensor; }
     ECODAN_SENSOR_LIST(ECODAN_SET_SENSOR, )
 
-#define ECODAN_SET_TEXT_SENSOR(ts) \
+#define ECODAN_SET_TEXT_SENSOR(ts, every) \
     void set_##ts(text_sensor::TextSensor* text_sensor) { ts_##ts##_ = text_sensor; }
     ECODAN_TEXT_SENSOR_LIST(ECODAN_SET_TEXT_SENSOR, )
 
@@ -162,12 +163,12 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
     ECODAN_SWITCH_LIST(ECODAN_SET_SWITCH, )
 
     // Select setters
-#define ECODAN_SET_SELECT(sl) \
+#define ECODAN_SET_SELECT(sl, every) \
     void set_##sl(EcodanSelect* ecodanSelect) { sl_##sl##_ = ecodanSelect; ecodanSelect->set_heatpump(this); }
     ECODAN_SELECT_LIST(ECODAN_SET_SELECT, )
 
     // Number setters
-#define ECODAN_SET_NUMBER(nb) \
+#define ECODAN_SET_NUMBER(nb, every) \
     void set_##nb(EcodanNumber* ecodanNumber) { nb_##nb##_ = ecodanNumber; ecodanNumber->set_heatpump(this); }
     ECODAN_NUMBER_LIST(ECODAN_SET_NUMBER, )
 
@@ -189,6 +190,7 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
 
     void sendSerialPacket(uint8_t *sendBuffer);
 
+    void set_clock_interval(uint32_t ms) { runtime_.set_clock_interval(ms); }
     void configure_polling(uint32_t fast_ms, uint32_t slow_ms) { runtime_.configure_polling(fast_ms, slow_ms); }
     const Runtime &runtime() const { return runtime_; }
     void submit(const Command *commands, size_t count = 1);
@@ -205,10 +207,12 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
     void encodeRemoteTemperatureZone2(uint8_t *buffer, float temperature);
 
     // Sensor member pointers
-#define ECODAN_DECLARE_SENSOR(s) sensor::Sensor* s_##s##_{nullptr};
+#define ECODAN_DECLARE_SENSOR(s, every) \
+    sensor::Sensor* s_##s##_{nullptr}; \
+    MeasurementPublication publication_##s##_;
     ECODAN_SENSOR_LIST(ECODAN_DECLARE_SENSOR, )
 
-#define ECODAN_DECLARE_TEXT_SENSOR(ts) text_sensor::TextSensor* ts_##ts##_{nullptr};
+#define ECODAN_DECLARE_TEXT_SENSOR(ts, every) text_sensor::TextSensor* ts_##ts##_{nullptr};
     ECODAN_TEXT_SENSOR_LIST(ECODAN_DECLARE_TEXT_SENSOR, )
 
     // Switch member pointers
@@ -216,11 +220,11 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
     ECODAN_SWITCH_LIST(ECODAN_DECLARE_SWITCH, )
 
     // Select member pointers
-#define ECODAN_DECLARE_SELECT(sl) EcodanSelect* sl_##sl##_{nullptr};
+#define ECODAN_DECLARE_SELECT(sl, every) EcodanSelect* sl_##sl##_{nullptr};
     ECODAN_SELECT_LIST(ECODAN_DECLARE_SELECT, )
 
     // Number member pointers
-#define ECODAN_DECLARE_NUMBER(nb) EcodanNumber* nb_##nb##_{nullptr};
+#define ECODAN_DECLARE_NUMBER(nb, every) EcodanNumber* nb_##nb##_{nullptr};
     ECODAN_NUMBER_LIST(ECODAN_DECLARE_NUMBER, )
 
     // Climate member pointers

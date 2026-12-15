@@ -5,7 +5,7 @@ from esphome.const import (
     DEVICE_CLASS_TEMPERATURE,
     UNIT_CELSIUS,
 )
-from . import ECODAN, CONF_ECODAN_ID, ecodan_ns
+from . import ECODAN, CONF_ECODAN_ID, entity_entry, ecodan_ns
 
 AUTO_LOAD = ["ecodan"]
 
@@ -98,7 +98,7 @@ async def to_code(config):
             var = await number.new_number(conf, min_value=min_value, max_value=max_value, step=step)
             cg.add(getattr(heatpump, f"set_{key}")(var))
             cg.add(var.set_key(key))
-            numbers.append(f"F({key})")
+            numbers.append(entity_entry(key, conf))
 
     cg.add_define(
         "ECODAN_NUMBER_LIST(F, sep)", cg.RawExpression(" sep ".join(numbers))
