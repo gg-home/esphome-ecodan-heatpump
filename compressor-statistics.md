@@ -18,4 +18,8 @@ Each rolling window (1, 6 and 24 hours) has seven measurements, refreshed every 
 
 FTC fields arrive separately. A brief zero can split a run, and transitions between polls may be missed. A restart after a return to normal idle can count even if defrost preceded it.
 
-History starts on boot and survives Home Assistant outages while the ESP32 stays up. The first day shows partial windows. No flash writes or extra CN105 requests. A fixed ring stores 512 transitions. Overflow makes affected windows unknown until the missing transitions expire.
+On ESP32, a clean OTA reboot or safe restart saves the rolling history to NVS once at shutdown. Normal sampling causes no flash writes or extra CN105 requests. The first upgrade from RAM-only firmware starts fresh. Leave time synchronization enabled (included in heatpump.yaml). After time sync, the next 30-second refresh combines the saved history with observations since boot. Until then only post-boot observations are available. Downtime contributes no runtime or new starts. A run crossing the reboot cannot be classified as short.
+
+A power cut or crash loses observations since the last clean save. Missing clock time at shutdown skips the save. Partition-table updates bypass the save hook. Erasing flash removes the snapshot. Expired snapshots (24 hours or more) are ignored. Other platforms keep RAM-only history.
+
+A fixed ring stores 512 transitions. Overflow makes affected windows unknown until the missing transitions expire.
