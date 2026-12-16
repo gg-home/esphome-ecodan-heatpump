@@ -164,7 +164,7 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
     void observe_compressor(uint32_t now, uint8_t address, const uint8_t *packet);
     void publish_statistics(uint32_t now);
     ::ecodan::CompressorStatistics compressor_;
-    sensor::Sensor *statistics_[21]{};
+    sensor::Sensor *statistics_[23]{};
     uint32_t short_limit_{600000}, last_statistics_{};
     int hz_{-1}, operating_mode_{-1}, defrost_{-1};
 
