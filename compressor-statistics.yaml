@@ -1,0 +1,49 @@
+# Include alongside heatpump.yaml. Override ecodan_short_cycle_limit in substitutions.
+substitutions:
+  ecodan_short_cycle_limit: "10min"
+
+ecodan:
+  compressor_statistics:
+    short_cycle_limit: ${ecodan_short_cycle_limit}
+    compressor_cycles_1h:
+      name: Compressor cycles 1h
+    compressor_short_cycles_1h:
+      name: Compressor short cycles 1h
+    heating_cycles_1h:
+      name: Heating cycles 1h
+    heating_short_cycles_1h:
+      name: Heating short cycles 1h
+    heating_average_run_1h:
+      name: Heating average run 1h
+    heating_runtime_1h:
+      name: Heating runtime 1h
+    heating_average_start_interval_1h:
+      name: Heating average start interval 1h
+    compressor_cycles_6h:
+      name: Compressor cycles 6h
+    compressor_short_cycles_6h:
+      name: Compressor short cycles 6h
+    heating_cycles_6h:
+      name: Heating cycles 6h
+    heating_short_cycles_6h:
+      name: Heating short cycles 6h
+    heating_average_run_6h:
+      name: Heating average run 6h
+    heating_runtime_6h:
+      name: Heating runtime 6h
+    heating_average_start_interval_6h:
+      name: Heating average start interval 6h
+    compressor_cycles_24h:
+      name: Compressor cycles 24h
+    compressor_short_cycles_24h:
+      name: Compressor short cycles 24h
+    heating_cycles_24h:
+      name: Heating cycles 24h
+    heating_short_cycles_24h:
+      name: Heating short cycles 24h
+    heating_average_run_24h:
+      name: Heating average run 24h
+    heating_runtime_24h:
+      name: Heating runtime 24h
+    heating_average_start_interval_24h:
+      name: Heating average start interval 24h
