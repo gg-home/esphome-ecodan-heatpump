@@ -294,6 +294,10 @@ void EcodanHeatpump::loop() {
 
   if (was_connected != runtime_.connected()) {
     if (was_connected) {
+#ifdef ECODAN_COMPRESSOR_STATISTICS
+      hz_ = operating_mode_ = defrost_ = -1;
+      compressor_.sample(now, -1, -1, -1);
+#endif
       ESP_LOGW(TAG, "FTC stopped responding, reconnecting");
     } else {
       ESP_LOGI(TAG, "FTC connected");
@@ -304,9 +308,45 @@ void EcodanHeatpump::loop() {
   }
   while (const auto address = runtime_.take_stale_address())
     invalidate(address);
+#ifdef ECODAN_COMPRESSOR_STATISTICS
+  if (now - last_statistics_ >= 30000) publish_statistics(now);
+#endif
 }
 
+#ifdef ECODAN_COMPRESSOR_STATISTICS
+void EcodanHeatpump::observe_compressor(uint32_t now, uint8_t address, const uint8_t *packet) {
+  if (address == field_frequency::address)
+    hz_ = packet ? packet[field_frequency::varIndex] : -1;
+  else if (address == field_operating_mode::address)
+    operating_mode_ = packet ? packet[field_operating_mode::varIndex] : -1;
+  else if (address == field_defrost::address)
+    defrost_ = packet ? packet[field_defrost::varIndex] : -1;
+  else
+    return;
+  compressor_.sample(now, hz_, operating_mode_, defrost_);
+}
+
+void EcodanHeatpump::publish_statistics(uint32_t now) {
+  last_statistics_ = now;
+  constexpr unsigned hours[] = {1, 6, 24};
+  unsigned index = 0;
+  for (auto h : hours) {
+    const auto summary = compressor_.summarize(now, h * ::ecodan::CompressorStatistics::HOUR, short_limit_);
+    for (unsigned metric = 0; metric < 7; ++metric) {
+      auto *entity = statistics_[index++];
+      const float value = summary.value(metric);
+      if (entity && (!entity->has_state() ||
+                     (entity->state != value && !(std::isnan(entity->state) && std::isnan(value)))))
+        entity->publish_state(value);
+    }
+  }
+}
+#endif
+
 void EcodanHeatpump::invalidate(uint8_t address) {
+#ifdef ECODAN_COMPRESSOR_STATISTICS
+  observe_compressor(millis(), address, nullptr);
+#endif
   ESP_LOGW(TAG, "Stale FTC status 0x%02x", address);
 #define ECODAN_INVALIDATE_SENSOR(key, every) \
   if (s_##key##_ && field_##key::address == address) s_##key##_->publish_state(NAN);
@@ -322,6 +362,9 @@ void EcodanHeatpump::invalidate(uint8_t address) {
 
 void EcodanHeatpump::parsePacket(uint8_t *packet) {
   [[maybe_unused]] const uint32_t now = millis();
+#ifdef ECODAN_COMPRESSOR_STATISTICS
+  observe_compressor(now, packet[5], packet);
+#endif
 #define ECODAN_PUBLISH_SENSOR(key, every) \
   if (s_##key##_ && field_##key::address == packet[5]) { \
     const float value = parsePacketNumberItem(packet, field_##key::varType, field_##key::varIndex); \
