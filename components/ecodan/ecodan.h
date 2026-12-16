@@ -21,6 +21,9 @@
 #include <string>
 #include "runtime.h"
 #include "publication.h"
+#ifdef ECODAN_COMPRESSOR_STATISTICS
+#include "compressor_statistics.h"
+#endif
 
 namespace esphome {
 namespace ecodan_ {
@@ -146,6 +149,21 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
 
 #ifdef ECODAN_THREE_WAY_VALVE
     SUB_BINARY_SENSOR(three_way_valve)
+#endif
+
+#ifdef ECODAN_COMPRESSOR_STATISTICS
+    void set_short_cycle_limit(uint32_t limit) { short_limit_ = limit; }
+    void set_statistic(unsigned index, sensor::Sensor *entity) { statistics_[index] = entity; }
+
+  private:
+    void observe_compressor(uint32_t now, uint8_t address, const uint8_t *packet);
+    void publish_statistics(uint32_t now);
+    ::ecodan::CompressorStatistics compressor_;
+    sensor::Sensor *statistics_[21]{};
+    uint32_t short_limit_{600000}, last_statistics_{};
+    int hz_{-1}, operating_mode_{-1}, defrost_{-1};
+
+  public:
 #endif
 
     // Sensor setters
