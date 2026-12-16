@@ -11,6 +11,65 @@ class CompressorStatistics {
   static constexpr unsigned CAPACITY = 512;
   enum Phase : uint8_t { UNKNOWN, EXCLUDED_OFF, EXCLUDED_ON, IDLE, SPINNING, HEATING };
 
+  // NVS format v1. Store ages instead of boot-relative millis(). No pointers
+  // or compiler-dependent enum sizes. Allocate this temporary buffer off-stack.
+  struct Snapshot {
+    uint64_t saved_ms;
+    uint32_t count, baseline, lost_age;
+    uint32_t ages[CAPACITY];
+    uint8_t phases[CAPACITY];
+  };
+
+  void capture(Snapshot &out, uint32_t now, uint64_t epoch_ms) {
+    expire(now);
+    out.saved_ms = epoch_ms;
+    out.count = size_;
+    out.baseline = baseline_;
+    out.lost_age = lost_ ? now - lost_at_ : 24 * HOUR;
+    for (unsigned n = 0; n < size_; ++n) {
+      const auto i = (first_ + n) % CAPACITY;
+      out.ages[n] = now - times_[i];
+      out.phases[n] = phases_[i];
+    }
+  }
+
+  // Prepend older events, retaining observations made while waiting for
+  // clock sync. End the old segment with UNKNOWN to break runs and intervals.
+  bool restore(const Snapshot &in, uint32_t now, uint64_t epoch_ms) {
+    if (in.saved_ms > epoch_ms || epoch_ms - in.saved_ms >= 24 * HOUR ||
+        in.count > CAPACITY || in.baseline > HEATING || in.lost_age > 24 * HOUR)
+      return false;
+    for (unsigned i = 0; i < in.count; ++i) {
+      if (in.phases[i] > HEATING || in.ages[i] >= 24 * HOUR ||
+          (i && in.ages[i] > in.ages[i - 1])) return false;
+    }
+    const uint32_t gap = epoch_ms - in.saved_ms;
+    if (lost_ || (size_ && now - times_[first_] > gap)) return false;
+    baseline_ = static_cast<Phase>(in.baseline);
+    if (in.lost_age + gap < 24 * HOUR) {
+      lost_ = true;
+      lost_at_ = now - gap - in.lost_age;
+    }
+    for (unsigned n = in.count + 1; n > 0; --n) {
+      const unsigned i = n - 1;
+      const uint32_t age = gap + (i == in.count ? 0 : in.ages[i]);
+      const Phase phase = i == in.count ? UNKNOWN : static_cast<Phase>(in.phases[i]);
+      if (age >= 24 * HOUR || size_ == CAPACITY) {
+        baseline_ = phase;
+        if (age < 24 * HOUR) {
+          lost_ = true;
+          lost_at_ = now - age;
+        }
+        break;
+      }
+      first_ = (first_ + CAPACITY - 1) % CAPACITY;
+      times_[first_] = now - age;
+      phases_[first_] = phase;
+      ++size_;
+    }
+    return true;
+  }
+
   struct Summary {
     unsigned starts{}, shorts{}, heating_starts{}, heating_shorts{};
     uint32_t run_ms{}, interval_ms{}, heating_ms{}, observed_ms{};
