@@ -335,7 +335,7 @@ void EcodanHeatpump::observe_compressor(uint32_t now, uint8_t address, const uin
 #ifdef USE_ESP32
 namespace {
 using HistorySnapshot = ::ecodan::CompressorStatistics::Snapshot;
-constexpr char HISTORY_KEY[] = "cycles_v1";
+constexpr char HISTORY_KEY[] = "cycles_v2";
 uint64_t clock_ms() {
   timeval tv{};
   if (gettimeofday(&tv, nullptr) != 0 || tv.tv_sec < 1577836800) return 0;
@@ -404,16 +404,18 @@ void EcodanHeatpump::publish_statistics(uint32_t now) {
   last_statistics_ = now;
   constexpr unsigned hours[] = {1, 6, 24};
   unsigned index = 0;
+  auto publish = [&](float value) {
+    auto *entity = statistics_[index++];
+    if (entity && (!entity->has_state() ||
+                   (entity->state != value && !(std::isnan(entity->state) && std::isnan(value)))))
+      entity->publish_state(value);
+  };
   for (auto h : hours) {
     const auto summary = compressor_.summarize(now, h * ::ecodan::CompressorStatistics::HOUR, short_limit_);
-    for (unsigned metric = 0; metric < 7; ++metric) {
-      auto *entity = statistics_[index++];
-      const float value = summary.value(metric);
-      if (entity && (!entity->has_state() ||
-                     (entity->state != value && !(std::isnan(entity->state) && std::isnan(value)))))
-        entity->publish_state(value);
-    }
+    for (unsigned metric = 0; metric < 7; ++metric) publish(summary.value(metric));
   }
+  publish(compressor_.current_minutes(now));
+  publish(compressor_.last_minutes());
 }
 #endif
 
