@@ -42,6 +42,8 @@ STATISTICS = {
     for key, unit, digits in METRICS
 }
 
+RUN_DURATIONS = ("heating_current_run_duration", "heating_last_run_duration")
+
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(ECODAN),
@@ -51,6 +53,12 @@ CONFIG_SCHEMA = cv.Schema(
                 cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(hours=24)),
             ),
             **{cv.Required(key): schema for key, schema in STATISTICS.items()},
+            **{
+                cv.Optional(key): sensor_core.sensor_schema(
+                    unit_of_measurement="min", accuracy_decimals=2, state_class="measurement"
+                )
+                for key in RUN_DURATIONS
+            },
         }),
         cv.Optional(CONF_CLOCK_UPDATE_INTERVAL, default="1h"): cv.update_interval,
         cv.Optional(CONF_PRIORITY_POLLING): cv.Schema(
@@ -98,6 +106,8 @@ async def to_code(config):
         stats = config["compressor_statistics"]
         cg.add_define("ECODAN_COMPRESSOR_STATISTICS")
         cg.add(var.set_short_cycle_limit(stats["short_cycle_limit"].total_milliseconds))
-        for index, key in enumerate(STATISTICS):
+        for index, key in enumerate((*STATISTICS, *RUN_DURATIONS)):
+            if key not in stats:
+                continue
             entity = await sensor_core.new_sensor(stats[key])
             cg.add(var.set_statistic(index, entity))
