@@ -1,6 +1,6 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import sensor, uart
+from esphome.components import sensor as sensor_core, uart
 from esphome.const import (
     CONF_FILTERS,
     CONF_ID,
@@ -35,7 +35,7 @@ METRICS = (
     ("heating_average_start_interval", "min", 2),
 )
 STATISTICS = {
-    f"{key}_{hours}h": sensor.sensor_schema(
+    f"{key}_{hours}h": sensor_core.sensor_schema(
         unit_of_measurement=unit, accuracy_decimals=digits, state_class="measurement"
     )
     for hours in (1, 6, 24)
@@ -99,5 +99,5 @@ async def to_code(config):
         cg.add_define("ECODAN_COMPRESSOR_STATISTICS")
         cg.add(var.set_short_cycle_limit(stats["short_cycle_limit"].total_milliseconds))
         for index, key in enumerate(STATISTICS):
-            entity = await sensor.new_sensor(stats[key])
+            entity = await sensor_core.new_sensor(stats[key])
             cg.add(var.set_statistic(index, entity))
