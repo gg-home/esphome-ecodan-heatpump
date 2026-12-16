@@ -152,6 +152,11 @@ class EcodanHeatpump : public PollingComponent, public uart::UARTDevice {
 #endif
 
 #ifdef ECODAN_COMPRESSOR_STATISTICS
+#ifdef USE_ESP32
+    void on_safe_shutdown() override;
+    void restore_statistics(uint32_t now);
+    bool restore_pending_{true};
+#endif
     void set_short_cycle_limit(uint32_t limit) { short_limit_ = limit; }
     void set_statistic(unsigned index, sensor::Sensor *entity) { statistics_[index] = entity; }
 
