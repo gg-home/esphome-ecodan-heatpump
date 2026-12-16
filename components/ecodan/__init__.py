@@ -1,6 +1,6 @@
 import esphome.codegen as cg
 import esphome.config_validation as cv
-from esphome.components import uart
+from esphome.components import sensor, uart
 from esphome.const import (
     CONF_FILTERS,
     CONF_ID,
@@ -24,9 +24,34 @@ CONF_PRIORITY_POLLING = "priority_polling"
 CONF_FAST_INTERVAL = "fast_interval"
 CONF_SLOW_INTERVAL = "slow_interval"
 
+# Keep the metric order aligned with CompressorStatistics::Summary::value.
+METRICS = (
+    ("compressor_cycles", "cycles", 0),
+    ("compressor_short_cycles", "cycles", 0),
+    ("heating_cycles", "cycles", 0),
+    ("heating_short_cycles", "cycles", 0),
+    ("heating_average_run", "min", 2),
+    ("heating_runtime", "%", 1),
+    ("heating_average_start_interval", "min", 2),
+)
+STATISTICS = {
+    f"{key}_{hours}h": sensor.sensor_schema(
+        unit_of_measurement=unit, accuracy_decimals=digits, state_class="measurement"
+    )
+    for hours in (1, 6, 24)
+    for key, unit, digits in METRICS
+}
+
 CONFIG_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(ECODAN),
+        cv.Optional("compressor_statistics"): cv.Schema({
+            cv.Optional("short_cycle_limit", default="10min"): cv.All(
+                cv.positive_time_period_milliseconds,
+                cv.Range(min=cv.TimePeriod(seconds=1), max=cv.TimePeriod(hours=24)),
+            ),
+            **{cv.Required(key): schema for key, schema in STATISTICS.items()},
+        }),
         cv.Optional(CONF_CLOCK_UPDATE_INTERVAL, default="1h"): cv.update_interval,
         cv.Optional(CONF_PRIORITY_POLLING): cv.Schema(
             {
@@ -68,3 +93,11 @@ async def to_code(config):
                 polling[CONF_SLOW_INTERVAL].total_milliseconds,
             )
         )
+
+    if "compressor_statistics" in config:
+        stats = config["compressor_statistics"]
+        cg.add_define("ECODAN_COMPRESSOR_STATISTICS")
+        cg.add(var.set_short_cycle_limit(stats["short_cycle_limit"].total_milliseconds))
+        for index, key in enumerate(STATISTICS):
+            entity = await sensor.new_sensor(stats[key])
+            cg.add(var.set_statistic(index, entity))
