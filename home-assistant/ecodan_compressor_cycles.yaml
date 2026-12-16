@@ -1,0 +1,101 @@
+# Home Assistant package. Save under config/packages/ with packages enabled
+# (homeassistant -> packages: !include_dir_named packages).
+# Replace sensor.ecodan_heatpump_frequency if your entity ID differs.
+# Counts begin at installation. Both windows use start time. A short run
+# appears only after stopping. Change 600 below to tune the limit in seconds.
+# Includes DHW and defrost-related restarts. A transient zero counts as a stop.
+# Missing data cancels timing, so reconnecting mid-run cannot invent a start.
+template:
+  - triggers:
+      - trigger: state
+        entity_id: sensor.ecodan_heatpump_frequency
+        to: null
+        id: frequency
+      - trigger: homeassistant
+        event: start
+        id: reset
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ trigger.id == 'reset' or trigger.from_state is none or
+             trigger.to_state is none or
+             (trigger.from_state.state | float(-1) > 0) !=
+             (trigger.to_state.state | float(-1) > 0) }}
+    actions:
+      - variables:
+          short_limit: 600
+          stamp: "{{ as_timestamp(now()) }}"
+          before: >-
+            {{ trigger.from_state.state | float(-1)
+               if trigger.id == 'frequency' and trigger.from_state is not none else -1 }}
+          after: >-
+            {{ trigger.to_state.state | float(-1)
+               if trigger.id == 'frequency' and trigger.to_state is not none else -1 }}
+    sensor:
+      - name: Ecodan compressor cycle log
+        unique_id: ecodan_compressor_cycle_log
+        icon: mdi:history
+        state: >-
+          {{ 'timing' if before == 0 and after > 0 else
+             'idle' if after == 0 else 'untracked' }}
+        attributes:
+          active_start: "{{ stamp if before == 0 and after > 0 else 0 }}"
+          starts: >-
+            {%- set recent = this.attributes.get('starts', []) | select('gt', stamp - 86400) | list -%}
+            {{ recent + ([stamp] if before == 0 and after > 0 else []) }}
+          short_starts: >-
+            {%- set recent = this.attributes.get('short_starts', []) | select('gt', stamp - 86400) | list -%}
+            {%- set start = this.attributes.get('active_start', 0) -%}
+            {%- set short = before > 0 and after == 0 and start > 0 and 0 < stamp - start < short_limit -%}
+            {{ recent + ([start] if short else []) }}
+
+  # now() refreshes the rolling windows each minute, even while idle.
+  - sensor:
+      - name: Ecodan compressor cycles 1h
+        unique_id: ecodan_compressor_cycles_1h
+        icon: mdi:counter
+        unit_of_measurement: cycles
+        state_class: measurement
+        state: >-
+          {{ (state_attr('sensor.ecodan_compressor_cycle_log', 'starts') or [])
+             | select('gt', as_timestamp(now()) - 3600) | list | count }}
+      - name: Ecodan compressor short cycles 1h
+        unique_id: ecodan_compressor_short_cycles_1h
+        icon: mdi:timer-alert-outline
+        unit_of_measurement: cycles
+        state_class: measurement
+        state: >-
+          {{ (state_attr('sensor.ecodan_compressor_cycle_log', 'short_starts') or [])
+             | select('gt', as_timestamp(now()) - 3600) | list | count }}
+      - name: Ecodan compressor cycles 6h
+        unique_id: ecodan_compressor_cycles_6h
+        icon: mdi:counter
+        unit_of_measurement: cycles
+        state_class: measurement
+        state: >-
+          {{ (state_attr('sensor.ecodan_compressor_cycle_log', 'starts') or [])
+             | select('gt', as_timestamp(now()) - 21600) | list | count }}
+      - name: Ecodan compressor short cycles 6h
+        unique_id: ecodan_compressor_short_cycles_6h
+        icon: mdi:timer-alert-outline
+        unit_of_measurement: cycles
+        state_class: measurement
+        state: >-
+          {{ (state_attr('sensor.ecodan_compressor_cycle_log', 'short_starts') or [])
+             | select('gt', as_timestamp(now()) - 21600) | list | count }}
+      - name: Ecodan compressor cycles 24h
+        unique_id: ecodan_compressor_cycles_24h
+        icon: mdi:counter
+        unit_of_measurement: cycles
+        state_class: measurement
+        state: >-
+          {{ (state_attr('sensor.ecodan_compressor_cycle_log', 'starts') or [])
+             | select('gt', as_timestamp(now()) - 86400) | list | count }}
+      - name: Ecodan compressor short cycles 24h
+        unique_id: ecodan_compressor_short_cycles_24h
+        icon: mdi:timer-alert-outline
+        unit_of_measurement: cycles
+        state_class: measurement
+        state: >-
+          {{ (state_attr('sensor.ecodan_compressor_cycle_log', 'short_starts') or [])
+             | select('gt', as_timestamp(now()) - 86400) | list | count }}
