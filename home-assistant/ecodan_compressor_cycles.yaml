@@ -23,7 +23,7 @@ template:
              (trigger.to_state.state | float(-1) > 0) }}
     actions:
       - variables:
-          short_limit: 600
+          short_limit: &short_seconds 600
           stamp: "{{ as_timestamp(now()) }}"
           before: >-
             {{ trigger.from_state.state | float(-1)
@@ -99,3 +99,184 @@ template:
         state: >-
           {{ (state_attr('sensor.ecodan_compressor_cycle_log', 'short_starts') or [])
              | select('gt', as_timestamp(now()) - 86400) | list | count }}
+
+  # Compact transition history for heating analysis. Only record changes
+  # between operating states, never individual modulation steps.
+  - triggers:
+      - trigger: state
+        entity_id:
+          - sensor.ecodan_heatpump_frequency
+          - sensor.ecodan_heatpump_operating_mode
+          - sensor.ecodan_heatpump_defrost
+        to: null
+      - trigger: homeassistant
+        event: start
+        id: restart
+    actions:
+      - variables:
+          stamp: "{{ as_timestamp(now()) }}"
+          phase: >-
+            {% set hz = states('sensor.ecodan_heatpump_frequency') | float(-1) %}
+            {% set mode = states('sensor.ecodan_heatpump_operating_mode') %}
+            {% if hz < 0 or not is_state('sensor.ecodan_heatpump_defrost', 'Normal')
+                  or mode not in ['Heating', 'Heating Eco', 'Stop'] %}
+              excluded
+            {% elif hz == 0 %}
+              idle
+            {% elif mode == 'Stop' %}
+              stopping
+            {% else %}
+              heating
+            {% endif %}
+      - variables:
+          current: "{{ phase | trim }}"
+    sensor:
+      - name: Ecodan heating history
+        unique_id: ecodan_heating_history
+        state: "{{ current }}"
+        attributes:
+          transitions: >-
+            {%- set old = this.attributes.get('transitions', []) -%}
+            {%- set recent = old | selectattr('0', 'gt', stamp - 86400) | list -%}
+            {%- set prior = old | selectattr('0', 'le', stamp - 86400) | list -%}
+            {%- set boundary = [[stamp, 'excluded']] if trigger.id == 'restart' else [] -%}
+            {{ prior[-1:] + recent + boundary + [[stamp, current]]
+               if boundary or not old or old[-1][1] != current else old }}
+
+  # Evaluate all three windows together. An exclusion breaks the run and
+  # start-to-start interval. A mode change alone cannot create a start.
+  - triggers:
+      - trigger: state
+        entity_id: sensor.ecodan_heating_history
+      - trigger: time_pattern
+        minutes: "/1"
+    actions:
+      - variables:
+          short_limit: *short_seconds
+          stamp: "{{ as_timestamp(now()) }}"
+          history: "{{ state_attr('sensor.ecodan_heating_history', 'transitions') or [] }}"
+      - variables:
+          windows: >-
+            {%- set result = namespace(rows=[]) -%}
+            {%- for hours in [1, 6, 24] -%}
+              {%- set cutoff = stamp - hours * 3600 -%}
+              {%- set ns = namespace(previous='excluded', pending=0, start=0, last=0, starts=0,
+                    short=0, runs=[], intervals=[], runtime=0, observed=0) -%}
+              {%- for time, phase in history -%}
+                {%- set end = history[loop.index][0] if not loop.last else stamp -%}
+                {%- set seconds = [0, end - ([time, cutoff] | max)] | max -%}
+                {%- if phase == 'excluded' -%}
+                  {%- set ns.start = 0 -%}
+                  {%- set ns.last = 0 -%}
+                  {%- set ns.pending = 0 -%}
+                {%- else -%}
+                  {%- set ns.observed = ns.observed + seconds -%}
+                  {%- if ns.previous == 'idle' and phase in ['stopping', 'heating'] -%}
+                    {%- set ns.pending = time -%}
+                  {%- elif phase == 'idle' -%}
+                    {%- set ns.pending = 0 -%}
+                  {%- endif -%}
+                  {%- if phase == 'heating' -%}
+                    {%- set ns.runtime = ns.runtime + seconds -%}
+                    {%- if ns.pending > 0 and ns.pending > cutoff -%}
+                      {%- set ns.start = ns.pending -%}
+                      {%- set ns.starts = ns.starts + 1 -%}
+                      {%- if ns.last -%}
+                        {%- set ns.intervals = ns.intervals + [ns.start - ns.last] -%}
+                      {%- endif -%}
+                      {%- set ns.last = ns.start -%}
+                    {%- endif -%}
+                    {%- set ns.pending = 0 -%}
+                  {%- elif phase == 'idle' and ns.start -%}
+                    {%- set duration = time - ns.start -%}
+                    {%- set ns.runs = ns.runs + [duration] -%}
+                    {%- set ns.short = ns.short + (1 if duration < short_limit else 0) -%}
+                    {%- set ns.start = 0 -%}
+                  {%- endif -%}
+                {%- endif -%}
+                {%- set ns.previous = phase -%}
+              {%- endfor -%}
+              {%- set result.rows = result.rows + [dict(
+                starts=ns.starts, short=ns.short,
+                duration=(ns.runs | sum / (ns.runs | count) / 60) | round(2) if ns.runs else -1,
+                runtime=(100 * ns.runtime / ns.observed) | round(1) if ns.observed else -1,
+                interval=(ns.intervals | sum / (ns.intervals | count) / 60) | round(2) if ns.intervals else -1)] -%}
+            {%- endfor -%}
+            {{ result.rows }}
+    sensor:
+      - name: Ecodan heating cycles 1h
+        unique_id: ecodan_heating_cycles_1h
+        unit_of_measurement: "cycles"
+        state_class: measurement
+        state: "{{ windows[0].starts if windows[0].starts >= 0 else none }}"
+      - name: Ecodan heating short cycles 1h
+        unique_id: ecodan_heating_short_cycles_1h
+        unit_of_measurement: "cycles"
+        state_class: measurement
+        state: "{{ windows[0].short if windows[0].short >= 0 else none }}"
+      - name: Ecodan heating average run 1h
+        unique_id: ecodan_heating_average_run_1h
+        unit_of_measurement: "min"
+        state_class: measurement
+        state: "{{ windows[0].duration if windows[0].duration >= 0 else none }}"
+      - name: Ecodan heating runtime 1h
+        unique_id: ecodan_heating_runtime_1h
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: "{{ windows[0].runtime if windows[0].runtime >= 0 else none }}"
+      - name: Ecodan heating average start interval 1h
+        unique_id: ecodan_heating_average_start_interval_1h
+        unit_of_measurement: "min"
+        state_class: measurement
+        state: "{{ windows[0].interval if windows[0].interval >= 0 else none }}"
+      - name: Ecodan heating cycles 6h
+        unique_id: ecodan_heating_cycles_6h
+        unit_of_measurement: "cycles"
+        state_class: measurement
+        state: "{{ windows[1].starts if windows[1].starts >= 0 else none }}"
+      - name: Ecodan heating short cycles 6h
+        unique_id: ecodan_heating_short_cycles_6h
+        unit_of_measurement: "cycles"
+        state_class: measurement
+        state: "{{ windows[1].short if windows[1].short >= 0 else none }}"
+      - name: Ecodan heating average run 6h
+        unique_id: ecodan_heating_average_run_6h
+        unit_of_measurement: "min"
+        state_class: measurement
+        state: "{{ windows[1].duration if windows[1].duration >= 0 else none }}"
+      - name: Ecodan heating runtime 6h
+        unique_id: ecodan_heating_runtime_6h
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: "{{ windows[1].runtime if windows[1].runtime >= 0 else none }}"
+      - name: Ecodan heating average start interval 6h
+        unique_id: ecodan_heating_average_start_interval_6h
+        unit_of_measurement: "min"
+        state_class: measurement
+        state: "{{ windows[1].interval if windows[1].interval >= 0 else none }}"
+      - name: Ecodan heating cycles 24h
+        unique_id: ecodan_heating_cycles_24h
+        unit_of_measurement: "cycles"
+        state_class: measurement
+        state: "{{ windows[2].starts if windows[2].starts >= 0 else none }}"
+      - name: Ecodan heating short cycles 24h
+        unique_id: ecodan_heating_short_cycles_24h
+        unit_of_measurement: "cycles"
+        state_class: measurement
+        state: "{{ windows[2].short if windows[2].short >= 0 else none }}"
+      - name: Ecodan heating average run 24h
+        unique_id: ecodan_heating_average_run_24h
+        unit_of_measurement: "min"
+        state_class: measurement
+        state: "{{ windows[2].duration if windows[2].duration >= 0 else none }}"
+      - name: Ecodan heating runtime 24h
+        unique_id: ecodan_heating_runtime_24h
+        unit_of_measurement: "%"
+        state_class: measurement
+        state: "{{ windows[2].runtime if windows[2].runtime >= 0 else none }}"
+      - name: Ecodan heating average start interval 24h
+        unique_id: ecodan_heating_average_start_interval_24h
+        unit_of_measurement: "min"
+        state_class: measurement
+        state: "{{ windows[2].interval if windows[2].interval >= 0 else none }}"
+
