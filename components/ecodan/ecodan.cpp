@@ -2,6 +2,12 @@
 
 #include <algorithm>
 #include <cstring>
+#if defined(ECODAN_COMPRESSOR_STATISTICS) && defined(USE_ESP32)
+#include <memory>
+#include <new>
+#include <nvs.h>
+#include <sys/time.h>
+#endif
 
 constexpr uint8_t ecodan::commands::command_power_state::packetMask[PACKET_BUFFER_SIZE];
 constexpr uint8_t ecodan::commands::command_force_dhw::packetMask[PACKET_BUFFER_SIZE];
@@ -326,7 +332,75 @@ void EcodanHeatpump::observe_compressor(uint32_t now, uint8_t address, const uin
   compressor_.sample(now, hz_, operating_mode_, defrost_);
 }
 
+#ifdef USE_ESP32
+namespace {
+using HistorySnapshot = ::ecodan::CompressorStatistics::Snapshot;
+constexpr char HISTORY_KEY[] = "cycles_v1";
+uint64_t clock_ms() {
+  timeval tv{};
+  if (gettimeofday(&tv, nullptr) != 0 || tv.tv_sec < 1577836800) return 0;
+  return static_cast<uint64_t>(tv.tv_sec) * 1000 + tv.tv_usec / 1000;
+}
+}  // namespace
+
+void EcodanHeatpump::restore_statistics(uint32_t now) {
+  const auto epoch = clock_ms();
+  if (!restore_pending_ || !epoch) return;
+  restore_pending_ = false;
+  nvs_handle_t handle;
+  auto err = nvs_open("ecodan", NVS_READONLY, &handle);
+  if (err == ESP_ERR_NVS_NOT_FOUND) return;
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Cannot open compressor history (%d)", err);
+    return;
+  }
+  std::unique_ptr<HistorySnapshot> data(new (std::nothrow) HistorySnapshot{});
+  size_t length = sizeof(HistorySnapshot);
+  err = data ? nvs_get_blob(handle, HISTORY_KEY, data.get(), &length) : ESP_ERR_NO_MEM;
+  nvs_close(handle);
+  if (err == ESP_ERR_NVS_NOT_FOUND) return;
+  if (err != ESP_OK || length != sizeof(HistorySnapshot)) {
+    ESP_LOGW(TAG, "Cannot read compressor history (%d)", err);
+    return;
+  }
+  if (compressor_.restore(*data, now, epoch)) {
+    ESP_LOGI(TAG, "Restored compressor history");
+  } else {
+    ESP_LOGW(TAG, "Skipped expired or incompatible compressor history");
+  }
+}
+
+void EcodanHeatpump::on_safe_shutdown() {
+  const uint32_t now = millis();
+  restore_statistics(now);
+  const auto epoch = clock_ms();
+  if (!epoch) {
+    ESP_LOGW(TAG, "Skipping compressor history save without synchronized time");
+    return;
+  }
+  std::unique_ptr<HistorySnapshot> data(new (std::nothrow) HistorySnapshot{});
+  if (!data) {
+    ESP_LOGW(TAG, "No memory to save compressor history");
+    return;
+  }
+  compressor_.capture(*data, now, epoch);
+  nvs_handle_t handle;
+  auto err = nvs_open("ecodan", NVS_READWRITE, &handle);
+  if (err == ESP_OK) {
+    err = nvs_set_blob(handle, HISTORY_KEY, data.get(), sizeof(HistorySnapshot));
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+  }
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Cannot save compressor history (%d)", err);
+  }
+}
+#endif
+
 void EcodanHeatpump::publish_statistics(uint32_t now) {
+#ifdef USE_ESP32
+  if (restore_pending_) restore_statistics(now);
+#endif
   last_statistics_ = now;
   constexpr unsigned hours[] = {1, 6, 24};
   unsigned index = 0;
