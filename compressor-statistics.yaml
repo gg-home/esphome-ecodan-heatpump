@@ -47,3 +47,7 @@ ecodan:
       name: Heating runtime 24h
     heating_average_start_interval_24h:
       name: Heating average start interval 24h
+    heating_current_run_duration:
+      name: Heating current run duration
+    heating_last_run_duration:
+      name: Heating last run duration
