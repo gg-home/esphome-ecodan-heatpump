@@ -38,7 +38,45 @@ void check_windows(uint32_t base) {
   assert(s.summarize(base + 25 * H, H, 600000).starts == 0);
 }
 
+void check_restore() {
+  constexpr uint64_t epoch = 1800000000000ULL;
+  Stats old;
+  old.sample(0, 0, 0, 0);
+  old.sample(1000, 20, 2, 0);
+  old.sample(11000, 0, 0, 0);
+  old.sample(12000, 20, 2, 0);
+  Stats::Snapshot snapshot{};
+  old.capture(snapshot, 15000, epoch);
+
+  // Boot after 10s downtime, then observe another 20s before clock sync.
+  Stats live;
+  live.sample(1000, 25, 2, 0);
+  live.sample(2000, 0, 0, 0);
+  live.sample(3000, 20, 2, 0);
+  live.sample(5000, 0, 0, 0);
+  assert(live.restore(snapshot, 20000, epoch + 30000));
+  auto r = live.summarize(20000, H, 600000);
+  assert(r.starts == 3 && r.heating_starts == 3);
+  assert(r.shorts == 2 && r.heating_shorts == 2 && r.runs == 2);
+  assert(r.intervals == 1 && r.interval_ms == 11000);
+  assert(r.observed_ms == 34000 && r.heating_ms == 16000);
+  assert(live.summarize(H, H, 600000).starts == 1);
+  assert(live.summarize(H, 6 * H, 600000).starts == 3);
+
+  Stats next;
+  live.capture(snapshot, H, epoch + H + 10000);
+  assert(next.restore(snapshot, 1000, epoch + H + 20000));
+  assert(next.summarize(1000, 24 * H, 600000).starts == 3);
+
+  Stats empty;
+  assert(!empty.restore(snapshot, 0, snapshot.saved_ms - 1));
+  assert(!empty.restore(snapshot, 0, snapshot.saved_ms + 24 * H));
+  snapshot.count = Stats::CAPACITY + 1;
+  assert(!empty.restore(snapshot, 0, snapshot.saved_ms));
+}
+
 int main() {
+  check_restore();
   check_windows(0);
   check_windows(UINT32_MAX - 200000);
   Stats s;
