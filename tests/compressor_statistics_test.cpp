@@ -75,7 +75,40 @@ void check_restore() {
   assert(!empty.restore(snapshot, 0, snapshot.saved_ms));
 }
 
+void check_completed_runs() {
+  constexpr uint32_t M = 60000;
+  constexpr uint64_t epoch = 1800000000000ULL;
+  for (auto window : {H, 6 * H, 24 * H}) {
+    Stats s;
+    s.sample(0, 0, 0, 0);
+    assert(s.current_minutes(0) == 0 && std::isnan(s.last_minutes()));
+    s.sample(M, 25, 2, 0);
+    const auto stop = window + 16 * M;
+    assert(s.current_minutes(stop) == window / M + 15);
+    assert(std::isnan(s.summarize(stop, window, 600000).value(4)));
+    s.sample(stop, 0, 0, 0);
+    auto r = s.summarize(stop + M, window, 600000);
+    assert(r.heating_starts == 0 && r.runs == 1 && r.value(4) == window / M + 15);
+    assert(s.current_minutes(stop) == 0 && s.last_minutes() == r.value(4));
+    s.sample(stop + 2 * M, 30, 2, 0);
+    s.sample(stop + 3 * M, 30, 1, 0);
+    s.sample(stop + 4 * M, 0, 0, 0);
+    assert(s.last_minutes() == r.value(4));
+    Stats::Snapshot snapshot{};
+    s.capture(snapshot, stop + 5 * M, epoch);
+    Stats live;
+    live.sample(100, 25, 2, 0);
+    assert(live.restore(snapshot, 1000, epoch + M));
+    assert(std::isnan(live.current_minutes(1000)));
+    assert(live.last_minutes() == r.value(4));
+    assert(live.summarize(1000, window, 600000).value(4) == r.value(4));
+    assert(std::isnan(s.summarize(stop + window, window, 600000).value(4)));
+    assert(s.last_minutes() == r.value(4));
+  }
+}
+
 int main() {
+  check_completed_runs();
   check_restore();
   check_windows(0);
   check_windows(UINT32_MAX - 200000);
